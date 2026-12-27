@@ -95,6 +95,9 @@ pub struct Store {
     rate: Mutex<HashMap<(String, String, String), VecDeque<Instant>>>,
 }
 
+/// A `file_times` row: (ctime, mtime, first_upload, bound).
+type StoredTimes = (Option<i64>, Option<i64>, Option<i64>, i64);
+
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
@@ -155,6 +158,14 @@ impl Store {
                INSERT INTO activity (hour, vault, n) VALUES (NEW.created_at / 3600, NEW.vault, 1)
                  ON CONFLICT (hour, vault) DO UPDATE SET n = n + 1;
              END;",
+        )?;
+        // File times from the devices (creation / last change before the server knew the file), so the
+        // year graph also covers the time before the vault was synced. `first_upload` is rev 1's time,
+        // looked up once on import (prune may remove it later); `bound` = first known revision time.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS file_times (
+               vault TEXT NOT NULL, path TEXT NOT NULL, ctime INTEGER, mtime INTEGER,
+               first_upload INTEGER, bound INTEGER NOT NULL, PRIMARY KEY (vault, path));",
         )?;
         if !has_activity {
             db.execute_batch(
@@ -616,12 +627,83 @@ impl Store {
 
     /// Changes per hour since `since` (unix seconds), all vaults: (hour since epoch, count).
     /// Hours, not days, so the browser can bucket them into days of its own time zone.
+    /// Includes the reported file times: +1 at creation, +1 at the last change before the server
+    /// (if another hour), and -1 at the first upload of such a file, which was no real change.
     pub fn activity(&self, since: i64) -> Result<Vec<(i64, u64)>> {
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare("SELECT hour, SUM(n) FROM activity WHERE hour >= ?1 GROUP BY hour ORDER BY hour")?;
-        let rows =
-            st.query_map([since / 3600], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
-        Ok(rows)
+        let from = since / 3600;
+        let mut hours: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+        let mut st = db.prepare("SELECT hour, SUM(n) FROM activity WHERE hour >= ?1 GROUP BY hour")?;
+        for r in st.query_map([from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (h, n) = r?;
+            *hours.entry(h).or_default() += n;
+        }
+        let mut st = db.prepare("SELECT ctime, mtime, first_upload FROM file_times")?;
+        for r in st.query_map([], |r| {
+            Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?))
+        })? {
+            let (c, m, fu) = r?;
+            let (ch, mh) = (c.map(|t| t / 3600), m.map(|t| t / 3600));
+            if let Some(h) = ch {
+                *hours.entry(h).or_default() += 1;
+            }
+            if let Some(h) = mh.filter(|h| Some(*h) != ch) {
+                *hours.entry(h).or_default() += 1;
+            }
+            if let Some(t) = fu {
+                *hours.entry(t / 3600).or_default() -= 1;
+            }
+        }
+        Ok(hours.into_iter().filter(|(h, n)| *h >= from && *n > 0).map(|(h, n)| (h, n as u64)).collect())
+    }
+
+    /// Store file times reported by a device: (path, ctime, mtime) in unix seconds. Only times before
+    /// the server first saw the file count; several devices merge (earliest creation, latest change),
+    /// so a device that got the file by sync (times = download time) changes nothing.
+    pub fn set_file_times(&self, vault: &str, files: &[(String, i64, i64)]) -> Result<usize> {
+        check_vault(vault)?;
+        const Y2000: i64 = 946_684_800;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let mut stored = 0;
+        for (path, ctime, mtime) in files {
+            if check_path(path).is_err() {
+                continue;
+            }
+            let first: (Option<i64>, Option<i64>) = tx.query_row(
+                "SELECT (SELECT created_at FROM revisions WHERE vault = ?1 AND path = ?2 AND rev = 1 ORDER BY seq LIMIT 1),
+                        (SELECT MIN(created_at) FROM revisions WHERE vault = ?1 AND path = ?2)",
+                rusqlite::params![vault, path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let old: Option<StoredTimes> = tx
+                .query_row(
+                    "SELECT ctime, mtime, first_upload, bound FROM file_times WHERE vault = ?1 AND path = ?2",
+                    rusqlite::params![vault, path],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let (first_upload, bound) = match (old, first) {
+                (Some((_, _, fu, b)), _) => (fu, b),
+                (None, (fu, Some(b))) => (fu, fu.unwrap_or(b)),
+                (None, (_, None)) => continue, // the server does not know this file
+            };
+            let ok = |t: i64| t > Y2000 && t < bound;
+            let (oc, om) = old.map(|o| (o.0, o.1)).unwrap_or((None, None));
+            let c = [oc, ok(*ctime).then_some(*ctime)].into_iter().flatten().min();
+            let m = [om, ok(*mtime).then_some(*mtime)].into_iter().flatten().max();
+            if c.is_none() && m.is_none() {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO file_times (vault, path, ctime, mtime, first_upload, bound) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                   ON CONFLICT (vault, path) DO UPDATE SET ctime = ?3, mtime = ?4",
+                rusqlite::params![vault, path, c, m, first_upload, bound],
+            )?;
+            stored += 1;
+        }
+        tx.commit()?;
+        Ok(stored)
     }
 
     pub fn revision_hash(&self, vault: &str, path: &str, rev: u64) -> Result<Option<String>> {

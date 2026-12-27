@@ -237,6 +237,32 @@ fn prune_keeps_current_versions_and_recent_history() {
 }
 
 #[test]
+fn file_times_extend_the_year_graph() {
+    let dir = TempDir::new().unwrap();
+    let st = Store::open(dir.path(), true).unwrap();
+    let now = chrono_now();
+    st.put_file("main", "alt.md", 0, b"alt\n", "x").unwrap(); // first upload of an old note
+    st.put_file("main", "neu.md", 0, b"neu\n", "x").unwrap(); // created via sync
+    let year_ago = now - 300 * 86400;
+    let month_ago = now - 30 * 86400;
+    let files = vec![
+        ("alt.md".to_string(), year_ago, month_ago),
+        ("neu.md".to_string(), now + 5, now + 5), // times after the upload: ignored
+        ("fremd.md".to_string(), year_ago, year_ago), // not on the server: ignored
+    ];
+    assert_eq!(st.set_file_times("main", &files).unwrap(), 1);
+    let act = st.activity(0).unwrap();
+    let at = |t: i64| act.iter().find(|(h, _)| *h == t / 3600).map(|(_, n)| *n).unwrap_or(0);
+    assert_eq!(at(year_ago), 1);
+    assert_eq!(at(month_ago), 1);
+    assert_eq!(at(now), 1, "only neu.md's upload counts now; alt.md's first upload is no change");
+    // A second device that got alt.md by sync (times = download) and repeating both change nothing.
+    st.set_file_times("main", &[("alt.md".to_string(), now + 60, now + 60)]).unwrap();
+    st.set_file_times("main", &files).unwrap();
+    assert_eq!(st.activity(0).unwrap(), act);
+}
+
+#[test]
 fn activity_counts_survive_prune() {
     let dir = TempDir::new().unwrap();
     let st = Store::open(dir.path(), true).unwrap();
@@ -283,4 +309,21 @@ fn reading_a_file_is_not_a_change() {
     assert!(is_content_event(&EventKind::Modify(ModifyKind::Data(DataChange::Content))));
     assert!(is_content_event(&EventKind::Create(CreateKind::File)));
     assert!(is_content_event(&EventKind::Remove(RemoveKind::File)));
+}
+
+#[tokio::test]
+async fn daemon_sends_file_times_once() {
+    let s = server().await;
+    let (da, mut a) = client(&s, &s.tokens.0);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(200 * 86400);
+    fs::write(da.path().join("alt.md"), "alt\n").unwrap();
+    fs::File::options().write(true).open(da.path().join("alt.md")).unwrap().set_modified(old).unwrap();
+    a.sync_all().await.unwrap();
+    let store = Store::open(s._server_dir.path(), true).unwrap();
+    let hour = old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 / 3600;
+    let act = store.activity(0).unwrap();
+    assert_eq!(act, vec![(hour, 1)], "the old change counts, the first upload does not");
+    // Second round: not sent again (and would change nothing anyway).
+    a.sync_all().await.unwrap();
+    assert_eq!(store.activity(0).unwrap(), act);
 }

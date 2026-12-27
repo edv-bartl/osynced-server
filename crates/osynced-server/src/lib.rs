@@ -39,6 +39,7 @@ pub fn router(store: Store, max_body: usize) -> Router {
         .route("/v1/{vault}/file", axum::routing::put(put_file).delete(delete_file))
         .route("/v1/{vault}/ws", get(ws))
         .route("/v1/{vault}/template", axum::routing::put(starter::put_template))
+        .route("/v1/{vault}/file-times", axum::routing::put(put_file_times))
         .route("/health", get(|| async { "ok" }))
         .merge(admin::routes().merge(pair::routes()).layer(axum::middleware::map_response(admin::security_headers)))
         .layer(DefaultBodyLimit::max(max_body))
@@ -135,6 +136,32 @@ async fn history(
 
 async fn get_blob(State(app): State<Arc<App>>, _d: Device, Path(hash): Path<String>) -> Result<Vec<u8>, Error> {
     blocking(move || app.store.get_blob(&hash)).await
+}
+
+#[derive(Deserialize)]
+struct FileTimes {
+    files: Vec<FileTime>,
+}
+
+#[derive(Deserialize)]
+struct FileTime {
+    path: String,
+    /// unix seconds
+    ctime: i64,
+    mtime: i64,
+}
+
+/// `PUT /v1/{vault}/file-times`: creation and change times of the device's files, for the year
+/// graph before the server knew them. Repeating it changes nothing.
+async fn put_file_times(
+    State(app): State<Arc<App>>,
+    _d: Device,
+    Path(vault): Path<String>,
+    Json(t): Json<FileTimes>,
+) -> Result<impl IntoResponse, Error> {
+    let files: Vec<_> = t.files.into_iter().map(|f| (f.path, f.ctime, f.mtime)).collect();
+    let stored = blocking(move || app.store.set_file_times(&vault, &files)).await?;
+    Ok(Json(serde_json::json!({ "stored": stored })))
 }
 
 async fn put_file(

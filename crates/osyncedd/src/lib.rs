@@ -210,6 +210,43 @@ impl Engine {
             }
         }
         self.pull().await?;
+        if let Err(e) = self.send_file_times_once().await {
+            tracing::warn!("file times: {e:#}");
+        }
+        Ok(())
+    }
+
+    /// Once per folder (after the first full sync): creation and change times of all files, so the
+    /// server's year graph also covers the time before this folder was synced. Remembered in
+    /// state.db; not repeated, since later changes reach the server live.
+    async fn send_file_times_once(&mut self) -> Result<()> {
+        let sent: Option<String> =
+            self.db.query_row("SELECT value FROM meta WHERE key = 'times_sent'", [], |r| r.get(0)).optional()?;
+        if sent.is_some() {
+            return Ok(());
+        }
+        let secs = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64)
+        };
+        let mut files = Vec::new();
+        for rel in self.scan()? {
+            let Ok(m) = std::fs::metadata(self.abs(&rel)?) else { continue };
+            let Some(mtime) = secs(m.modified()) else { continue };
+            let ctime = secs(m.created()).unwrap_or(mtime).min(mtime);
+            files.push(serde_json::json!({ "path": rel, "ctime": ctime, "mtime": mtime }));
+        }
+        let r = self
+            .req(reqwest::Method::PUT, &format!("/v1/{}/file-times", self.vault))
+            .json(&serde_json::json!({ "files": files }))
+            .send()
+            .await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND || r.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+            return Ok(()); // older server: try again next start
+        }
+        r.error_for_status()?;
+        self.db
+            .execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('times_sent', ?1)", [crate_now().to_string()])?;
+        tracing::info!("sent file times of {} files", files.len());
         Ok(())
     }
 
@@ -409,6 +446,10 @@ fn remove_empty_parents(abs: &Path, root: &Path) {
         }
         dir = d.parent();
     }
+}
+
+fn crate_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn walk(dir: &Path, f: &mut impl FnMut(&Path)) -> Result<()> {
