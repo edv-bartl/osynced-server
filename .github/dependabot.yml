@@ -1,0 +1,22 @@
+# Dependency updates: Rust crates, GitHub Actions and the Docker base images. Weekly and grouped,
+# so it is one PR per ecosystem instead of a stream. Security updates come in on top, as soon as an advisory exists.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
