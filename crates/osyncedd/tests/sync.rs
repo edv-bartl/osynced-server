@@ -312,7 +312,7 @@ fn reading_a_file_is_not_a_change() {
 }
 
 #[tokio::test]
-async fn daemon_sends_file_times_once() {
+async fn daemon_sends_file_times_of_new_uploads() {
     let s = server().await;
     let (da, mut a) = client(&s, &s.tokens.0);
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(200 * 86400);
@@ -323,7 +323,9 @@ async fn daemon_sends_file_times_once() {
     let hour = old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 / 3600;
     let act = store.activity(0).unwrap();
     assert_eq!(act, vec![(hour, 1)], "the old change counts, the first upload does not");
-    // Second round: not sent again (and would change nothing anyway).
+    // A second client gets the file by sync: its (download) times are not sent, nothing changes.
+    let (_db, mut b) = client(&s, &s.tokens.1);
+    b.sync_all().await.unwrap();
     a.sync_all().await.unwrap();
     assert_eq!(store.activity(0).unwrap(), act);
 }

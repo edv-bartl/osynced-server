@@ -102,6 +102,11 @@ var en = {
   "tpl.save": "Save template",
   "tpl.saved": "Template saved ({n} files).",
   "tpl.serverTooOld": "The server does not support templates yet (update the osynced server).",
+  "settings.fileTimes": "Send file times",
+  "settings.fileTimesDesc": "Once: creation and change dates of all files, so the year graph on the server also shows the time before syncing. New files send theirs automatically.",
+  "times.sending": "Sending file times \u2026",
+  "times.sent": "File times stored for {n} files.",
+  "times.serverTooOld": "The server does not support file times yet (update the osynced server).",
   "activity.empty": "Nothing has been transferred since Obsidian started.",
   "activity.legend": "\u2191 uploaded \xB7 \u2193 downloaded \xB7 \u2195 merged \xB7 \u2715 deleted \xB7 \u26A0 conflict/error"
 };
@@ -173,6 +178,11 @@ var de = {
   "tpl.save": "Vorlage speichern",
   "tpl.saved": "Vorlage gespeichert ({n} Dateien).",
   "tpl.serverTooOld": "Der Server kann noch keine Vorlagen (osynced-Server aktualisieren).",
+  "settings.fileTimes": "Dateizeiten senden",
+  "settings.fileTimesDesc": "Einmalig: Anlage- und \xC4nderungsdatum aller Dateien, damit die Jahresgrafik am Server auch die Zeit vor dem Sync zeigt. Neue Dateien schicken ihre automatisch mit.",
+  "times.sending": "Sende Dateizeiten \u2026",
+  "times.sent": "Dateizeiten f\xFCr {n} Dateien gespeichert.",
+  "times.serverTooOld": "Der Server kann noch keine Dateizeiten (osynced-Server aktualisieren).",
   "activity.empty": "Seit dem Start von Obsidian wurde noch nichts \xFCbertragen.",
   "activity.legend": "\u2191 hochgeladen \xB7 \u2193 heruntergeladen \xB7 \u2195 zusammengef\xFChrt \xB7 \u2715 gel\xF6scht \xB7 \u26A0 Konflikt/Fehler"
 };
@@ -428,11 +438,8 @@ var OSync = class extends import_obsidian3.Plugin {
     /** Live views of the status text (the settings row); called on every status change. */
     this.statusListeners = /* @__PURE__ */ new Set();
     this.saveTimer = null;
-    /** Once per server + vault, after a clean sync: creation and change times of the synced files, so
-     *  the server's year graph also shows the time before this vault was synced. Later changes reach
-     *  the server live; the server ignores times after it first saw a file. */
-    /** Tried in this session already (an older server answers 404: retry on the next start only). */
-    this.timesTried = "";
+    /** Files this device uploaded as new (rev 1 on the server) since the last round. */
+    this.freshUploads = /* @__PURE__ */ new Set();
   }
   async onload() {
     const saved = await this.loadData() ?? {};
@@ -440,8 +447,7 @@ var OSync = class extends import_obsidian3.Plugin {
       settings: { server: "", token: "", vault: "main", deviceName: "", ...saved.settings ?? {} },
       binding: saved.binding ?? "",
       lastSeq: saved.lastSeq ?? 0,
-      files: saved.files ?? {},
-      timesSent: saved.timesSent
+      files: saved.files ?? {}
     };
     this.status = this.addStatusBarItem();
     this.status.addClass("mod-clickable");
@@ -691,34 +697,33 @@ var OSync = class extends import_obsidian3.Plugin {
       this.persist();
       if (ok) this.lastSync = Date.now();
       this.setStatus(ok ? "idle" : "offline");
-      if (ok && this.data.timesSent !== this.data.binding) void this.sendFileTimesOnce();
+      if (this.freshUploads.size) {
+        const fresh = [...this.freshUploads];
+        this.freshUploads.clear();
+        void this.sendFileTimes(fresh).catch((e) => console.warn("osynced file times", e));
+      }
       if (ok && this.runDown.length === 1) this.flash(t("status.downFile", { file: this.runDown[0].split("/").pop() ?? "" }));
       else if (ok && this.runDown.length > 1) this.flash(t("status.downMany", { n: this.runDown.length }));
     }
   }
-  async sendFileTimesOnce() {
-    const binding = this.data.binding;
-    if (this.timesTried === binding) return;
-    this.timesTried = binding;
-    try {
-      const files = this.app.vault.getFiles().filter((f) => this.data.files[f.path]?.hash).map((f) => ({ path: f.path, ctime: Math.floor(Math.min(f.stat.ctime, f.stat.mtime) / 1e3), mtime: Math.floor(f.stat.mtime / 1e3) }));
-      const r = await (0, import_obsidian3.requestUrl)({
-        url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/file-times`,
-        method: "PUT",
-        headers: { Authorization: `Bearer ${this.data.settings.token}` },
-        contentType: "application/json",
-        body: JSON.stringify({ files }),
-        throw: false
-      });
-      if (r.status === 200 && this.data.binding === binding) {
-        this.data.timesSent = binding;
-        this.persist();
-      } else if (r.status !== 404 && r.status !== 405) {
-        console.warn("osynced file times", r.status, r.text);
-      }
-    } catch (e) {
-      console.warn("osynced file times", e);
-    }
+  /** Creation and change times for the server's year graph. Sent automatically only for files this
+   *  device uploads as new; all at once only from the settings button. The server keeps only times
+   *  from before it first saw a file and merges devices (earliest creation), so repeating is harmless.
+   *  Returns the number of files the server stored times for. */
+  async sendFileTimes(paths) {
+    const files = (paths ? paths.map((p) => this.app.vault.getFileByPath(p)) : this.app.vault.getFiles()).filter((f) => !!f && !!this.data.files[f.path]?.hash).map((f) => ({ path: f.path, ctime: Math.floor(Math.min(f.stat.ctime, f.stat.mtime) / 1e3), mtime: Math.floor(f.stat.mtime / 1e3) }));
+    if (!files.length) return 0;
+    const r = await (0, import_obsidian3.requestUrl)({
+      url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/file-times`,
+      method: "PUT",
+      headers: { Authorization: `Bearer ${this.data.settings.token}` },
+      contentType: "application/json",
+      body: JSON.stringify({ files }),
+      throw: false
+    });
+    if (r.status === 404 || r.status === 405) throw new Error(t("times.serverTooOld"));
+    if (r.status >= 400) throw new Error(`${r.status} ${r.text}`);
+    return r.json.stored;
   }
   // ---- server --------------------------------------------------------------------------
   async api(method, path, query, body) {
@@ -804,6 +809,7 @@ var OSync = class extends import_obsidian3.Plugin {
         } else {
           this.log("\u2191", path);
         }
+        if (r.rev === 1 && !st) this.freshUploads.add(path);
         this.data.files[path] = { rev: r.rev, hash: r.hash };
       } else if (st?.hash) {
         const r = (await this.api("DELETE", `/v1/${vault}/file`, { path, base_rev: st.rev })).json;
@@ -1004,6 +1010,18 @@ var OSyncSettings = class extends import_obsidian3.PluginSettingTab {
         desc: t("settings.templateDesc"),
         visible: connected,
         action: () => this.plugin.openTemplate()
+      },
+      {
+        name: t("settings.fileTimes"),
+        desc: t("settings.fileTimesDesc"),
+        visible: connected,
+        action: () => {
+          new import_obsidian3.Notice(t("times.sending"));
+          this.plugin.sendFileTimes().then(
+            (n) => new import_obsidian3.Notice(t("times.sent", { n })),
+            (e) => new import_obsidian3.Notice(`${NAME}: ${e.message ?? String(e)}`)
+          );
+        }
       },
       {
         name: t("settings.disconnect"),
