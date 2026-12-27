@@ -28,7 +28,7 @@ enum Cmd {
         search: Option<osynced_server::store::SearchMode>,
         /// Keep old versions this many days (the current version always stays). Devices whose base
         /// is older get the server's version instead of a merge. If unset, it is configurable in
-        /// the web interface (default 40).
+        /// the web interface (default 40). 0 keeps all versions.
         #[arg(long, env = "OSYNCED_KEEP_DAYS")]
         keep_days: Option<u32>,
         /// Maximum upload size in MB.
@@ -97,9 +97,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let (kd, fixed) = store.keep_days().map_err(|e| e.to_string())?;
             tracing::info!(
-                "listening on {listen}, data in {}, search {}, keep versions {kd} days{}",
+                "listening on {listen}, data in {}, search {}, keep versions {}{}",
                 cli.data.display(),
                 store.search_mode().as_str(),
+                if kd == 0 { "forever".to_string() } else { format!("{kd} days") },
                 if fixed { " (OSYNCED_KEEP_DAYS)" } else { " (web settings)" }
             );
             axum::serve(listener, router(store, max_mb * 1024 * 1024)).await?;

@@ -251,33 +251,44 @@ fn file_times_extend_the_year_graph() {
         ("fremd.md".to_string(), year_ago, year_ago), // not on the server: ignored
     ];
     assert_eq!(st.set_file_times("main", &files).unwrap(), 1);
-    let act = st.activity(0).unwrap();
+    let act = st.activity(0, i64::MAX).unwrap();
     let at = |t: i64| act.iter().find(|(h, _)| *h == t / 3600).map(|(_, n)| *n).unwrap_or(0);
     assert_eq!(at(year_ago), 1);
     assert_eq!(at(month_ago), 1);
     assert_eq!(at(now), 1, "only neu.md's upload counts now; alt.md's first upload is no change");
+    // Day lists: the reported times show up with an empty device; alt.md's first upload does not.
+    let day = |t: i64| st.events(t - 43200, t + 43200).unwrap();
+    let old = day(year_ago);
+    assert_eq!(
+        (old.len(), old[0].path.as_str(), old[0].kind.as_str(), old[0].device.as_str()),
+        (1, "alt.md", "created", "")
+    );
+    assert_eq!(day(month_ago)[0].kind, "changed_before");
+    let today: Vec<_> = day(now).into_iter().map(|e| (e.path, e.kind, e.device)).collect();
+    assert_eq!(today, vec![("neu.md".to_string(), "new".to_string(), "x".to_string())]);
     // A second device that got alt.md by sync (times = download) and repeating both change nothing.
     st.set_file_times("main", &[("alt.md".to_string(), now + 60, now + 60)]).unwrap();
     st.set_file_times("main", &files).unwrap();
-    assert_eq!(st.activity(0).unwrap(), act);
+    assert_eq!(st.activity(0, i64::MAX).unwrap(), act);
 }
 
 #[test]
-fn activity_counts_survive_prune() {
+fn year_graph_reads_kept_versions_and_zero_keeps_all() {
     let dir = TempDir::new().unwrap();
     let st = Store::open(dir.path(), true).unwrap();
     st.put_file("main", "a.md", 0, b"1\n", "x").unwrap();
     st.put_file("main", "a.md", 1, b"2\n", "x").unwrap();
     st.put_file("other", "b.md", 0, b"b\n", "y").unwrap();
-    let total = |st: &Store| st.activity(0).unwrap().iter().map(|(_, n)| n).sum::<u64>();
+    let total = |st: &Store| st.activity(0, i64::MAX).unwrap().iter().map(|(_, n)| n).sum::<u64>();
     assert_eq!(total(&st), 3);
+    // 0 days = keep everything.
+    assert_eq!(st.prune(0, chrono_now() + 4000 * 86400).unwrap().0, 0);
+    assert_eq!(total(&st), 3);
+    // Pruned versions are simply gone from the graph too.
     assert_eq!(st.prune(40, chrono_now() + 41 * 86400).unwrap().0, 1);
-    assert_eq!(total(&st), 3, "the year graph keeps pruned revisions");
-    // Reopening (migration path) neither loses nor doubles the counts.
-    drop(st);
-    let st = Store::open(dir.path(), true).unwrap();
-    assert_eq!(total(&st), 3);
-    assert!(st.activity(chrono_now() + 7200).unwrap().is_empty());
+    assert_eq!(total(&st), 2);
+    st.set_keep_days(0).unwrap();
+    assert_eq!(st.keep_days().unwrap(), (0, false));
 }
 
 fn chrono_now() -> i64 {
@@ -321,11 +332,11 @@ async fn daemon_sends_file_times_of_new_uploads() {
     a.sync_all().await.unwrap();
     let store = Store::open(s._server_dir.path(), true).unwrap();
     let hour = old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 / 3600;
-    let act = store.activity(0).unwrap();
+    let act = store.activity(0, i64::MAX).unwrap();
     assert_eq!(act, vec![(hour, 1)], "the old change counts, the first upload does not");
     // A second client gets the file by sync: its (download) times are not sent, nothing changes.
     let (_db, mut b) = client(&s, &s.tokens.1);
     b.sync_all().await.unwrap();
     a.sync_all().await.unwrap();
-    assert_eq!(store.activity(0).unwrap(), act);
+    assert_eq!(store.activity(0, i64::MAX).unwrap(), act);
 }

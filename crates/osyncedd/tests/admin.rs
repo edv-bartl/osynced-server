@@ -557,7 +557,9 @@ async fn retention_setting_in_web_ui() {
     assert_eq!(set(14).await.unwrap().status(), StatusCode::OK);
     let v: Value = get().await.unwrap().json().await.unwrap();
     assert_eq!(v["keep_days"], 14);
-    assert_eq!(set(0).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(set(3651).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(set(0).await.unwrap().status(), StatusCode::OK, "0 = keep all");
+    assert_eq!(set(14).await.unwrap().status(), StatusCode::OK);
     // Without CSRF: refused.
     let r = s
         .post("/admin/api/settings", &cookie)

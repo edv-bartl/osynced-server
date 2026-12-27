@@ -95,6 +95,20 @@ pub struct Store {
     rate: Mutex<HashMap<(String, String, String), VecDeque<Instant>>>,
 }
 
+/// One entry of the year graph's day list.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct Event {
+    pub vault: String,
+    pub path: String,
+    pub at: i64,
+    /// Empty for times a device reported from before the server knew the file.
+    pub device: String,
+    /// new, changed, merged, deleted; created / changed_before for reported file times.
+    pub kind: String,
+    /// The revision (to open it while kept); 0 for reported file times.
+    pub rev: u64,
+}
+
 /// A `file_times` row: (ctime, mtime, first_upload, bound).
 type StoredTimes = (Option<i64>, Option<i64>, Option<i64>, i64);
 
@@ -145,19 +159,12 @@ impl Store {
         if !has_note {
             db.execute_batch("ALTER TABLE revisions ADD COLUMN note TEXT")?;
         }
-        // Activity per hour and vault for the overview's year graph. Kept apart from `revisions`,
-        // which prune empties; filled by a trigger, backfilled once from the revisions still there.
-        let has_activity: bool =
-            db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'activity'", [], |r| {
-                r.get(0)
-            })?;
+        // The year graph reads `revisions` directly (what prune removed is simply not shown).
+        // Earlier builds kept separate per-hour counts; drop them.
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS activity (
-               hour INTEGER NOT NULL, vault TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hour, vault));
-             CREATE TRIGGER IF NOT EXISTS revisions_activity AFTER INSERT ON revisions BEGIN
-               INSERT INTO activity (hour, vault, n) VALUES (NEW.created_at / 3600, NEW.vault, 1)
-                 ON CONFLICT (hour, vault) DO UPDATE SET n = n + 1;
-             END;",
+            "CREATE INDEX IF NOT EXISTS revisions_time ON revisions (created_at);
+             DROP TRIGGER IF EXISTS revisions_activity;
+             DROP TABLE IF EXISTS activity;",
         )?;
         // File times from the devices (creation / last change before the server knew the file), so the
         // year graph also covers the time before the vault was synced. `first_upload` is rev 1's time,
@@ -167,12 +174,6 @@ impl Store {
                vault TEXT NOT NULL, path TEXT NOT NULL, ctime INTEGER, mtime INTEGER,
                first_upload INTEGER, bound INTEGER NOT NULL, PRIMARY KEY (vault, path));",
         )?;
-        if !has_activity {
-            db.execute_batch(
-                "INSERT INTO activity (hour, vault, n)
-                   SELECT created_at / 3600, vault, COUNT(*) FROM revisions GROUP BY 1, 2",
-            )?;
-        }
         Ok(Store {
             db: Mutex::new(db),
             blobs: dir.join("blobs"),
@@ -245,8 +246,8 @@ impl Store {
         if self.keep_days_fixed.is_some() {
             return Err(Error::BadRequest("Set by OSYNCED_KEEP_DAYS on the server and can't be changed here".into()));
         }
-        if !(1..=3650).contains(&days) {
-            return Err(Error::BadRequest("Please use 1 to 3650 days".into()));
+        if days > 3650 {
+            return Err(Error::BadRequest("Please use 0 (keep all) to 3650 days".into()));
         }
         self.db.lock().unwrap().execute(
             "INSERT INTO settings (key, value) VALUES ('keep_days', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1",
@@ -284,6 +285,9 @@ impl Store {
     /// Delete revisions older than `keep_days` (the current revision of every file always stays),
     /// then blobs nothing points to any more. Returns (revisions, blobs) removed.
     pub fn prune(&self, keep_days: u32, now_ts: i64) -> Result<(usize, usize)> {
+        if keep_days == 0 {
+            return Ok((0, 0)); // 0 = keep all versions
+        }
         let cutoff = now_ts - i64::from(keep_days) * 86400;
         let (revs, keep): (usize, std::collections::HashSet<String>) = {
             let db = self.db.lock().unwrap();
@@ -627,18 +631,24 @@ impl Store {
 
     /// Changes per hour since `since` (unix seconds), all vaults: (hour since epoch, count).
     /// Hours, not days, so the browser can bucket them into days of its own time zone.
-    /// Includes the reported file times: +1 at creation, +1 at the last change before the server
+    /// Counts the revisions per hour (what prune removed is gone). Includes the reported file times: +1 at creation, +1 at the last change before the server
     /// (if another hour), and -1 at the first upload of such a file, which was no real change.
-    pub fn activity(&self, since: i64) -> Result<Vec<(i64, u64)>> {
+    pub fn activity(&self, since: i64, until: i64) -> Result<Vec<(i64, u64)>> {
         let db = self.db.lock().unwrap();
-        let from = since / 3600;
+        let (from, to) = (since / 3600, until / 3600);
         let mut hours: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
-        let mut st = db.prepare("SELECT hour, SUM(n) FROM activity WHERE hour >= ?1 GROUP BY hour")?;
-        for r in st.query_map([from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let mut st =
+            db.prepare("SELECT created_at / 3600, COUNT(*) FROM revisions WHERE created_at >= ?1 AND created_at < ?2 + 3600 GROUP BY 1")?;
+        for r in st.query_map([from * 3600, to * 3600], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
             let (h, n) = r?;
             *hours.entry(h).or_default() += n;
         }
-        let mut st = db.prepare("SELECT ctime, mtime, first_upload FROM file_times")?;
+        // first_upload only while that revision still exists (it is what gets subtracted).
+        let mut st = db.prepare(
+            "SELECT t.ctime, t.mtime, CASE WHEN EXISTS (SELECT 1 FROM revisions r WHERE r.vault = t.vault
+                 AND r.path = t.path AND r.rev = 1 AND r.created_at = t.first_upload) THEN t.first_upload END
+               FROM file_times t",
+        )?;
         for r in st.query_map([], |r| {
             Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?))
         })? {
@@ -654,7 +664,77 @@ impl Store {
                 *hours.entry(t / 3600).or_default() -= 1;
             }
         }
-        Ok(hours.into_iter().filter(|(h, n)| *h >= from && *n > 0).map(|(h, n)| (h, n as u64)).collect())
+        Ok(hours.into_iter().filter(|(h, n)| *h >= from && *h <= to && *n > 0).map(|(h, n)| (h, n as u64)).collect())
+    }
+
+    /// What happened between `from` and `to` (unix seconds) for a day of the year graph, newest
+    /// first: the revisions still kept, plus file times reported by devices (device "", kind "created" /
+    /// "changed_before"). The first upload of a file with reported times is left out, as in the counts.
+    pub fn events(&self, from: i64, to: i64) -> Result<Vec<Event>> {
+        let db = self.db.lock().unwrap();
+        let mut out: Vec<Event> = Vec::new();
+        let mut st = db.prepare(
+            "SELECT e.vault, e.path, e.created_at, e.device,
+                    CASE WHEN e.hash IS NULL THEN 'deleted' WHEN e.merged THEN 'merged'
+                         WHEN e.rev = 1 THEN 'new' ELSE 'changed' END, e.rev
+               FROM revisions e
+               WHERE e.created_at >= ?1 AND e.created_at <= ?2
+                 AND NOT (e.rev = 1 AND EXISTS (SELECT 1 FROM file_times t WHERE t.vault = e.vault
+                            AND t.path = e.path AND t.first_upload = e.created_at))
+               ORDER BY e.seq DESC LIMIT 2000",
+        )?;
+        for r in st.query_map([from, to], |r| {
+            Ok(Event {
+                vault: r.get(0)?,
+                path: r.get(1)?,
+                at: r.get(2)?,
+                device: r.get(3)?,
+                kind: r.get(4)?,
+                rev: r.get(5)?,
+            })
+        })? {
+            out.push(r?);
+        }
+        let mut st = db.prepare(
+            "SELECT vault, path, ctime, mtime FROM file_times
+               WHERE (ctime BETWEEN ?1 AND ?2) OR (mtime BETWEEN ?1 AND ?2)",
+        )?;
+        for r in st.query_map([from, to], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })? {
+            let (vault, path, c, m) = r?;
+            let inside = |t: &i64| (from..=to).contains(t);
+            if let Some(c) = c.filter(inside) {
+                out.push(Event {
+                    vault: vault.clone(),
+                    path: path.clone(),
+                    at: c,
+                    device: String::new(),
+                    kind: "created".into(),
+                    rev: 0,
+                });
+            }
+            if let Some(m) = m.filter(inside).filter(|m| c.map(|c| c / 3600) != Some(m / 3600)) {
+                out.push(Event { vault, path, at: m, device: String::new(), kind: "changed_before".into(), rev: 0 });
+            }
+        }
+        out.sort_by_key(|e| std::cmp::Reverse(e.at));
+        Ok(out)
+    }
+
+    /// Earliest time the year graph knows anything about (unix seconds), for its year list.
+    pub fn activity_start(&self) -> Result<Option<i64>> {
+        Ok(self.db.lock().unwrap().query_row(
+            "SELECT MIN(t) FROM (SELECT MIN(created_at) AS t FROM revisions
+               UNION ALL SELECT MIN(ctime) FROM file_times UNION ALL SELECT MIN(mtime) FROM file_times)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// Store file times reported by a device: (path, ctime, mtime) in unix seconds. Only times before

@@ -75,6 +75,14 @@ pre.cmd { font-family: var(--mono); font-size: 12.5px; background: var(--code); 
 .hist a.item { padding: 7px 12px; }
 .hist .cur { background: var(--accent-soft); }
 .heat svg { display: block; }
+.heat-top { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px; }
+.heat .years { display: flex; gap: 4px; flex-wrap: wrap; }
+.heat .years button { font-size: 12px; padding: 2px 9px; }
+.heat .years button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.heat rect[data-d] { cursor: pointer; }
+.heat rect.sel { stroke: var(--text); stroke-width: 1.5; }
+#heat-day:not(:empty) { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+#heat-day .feed .ev:last-child { border-bottom: 0; }
 .heat text { font-size: 10px; fill: var(--muted); }
 .heat .l0 { fill: var(--code); }
 .heat .l1, .heat .l2, .heat .l3, .heat .l4 { fill: var(--accent); }

@@ -65,6 +65,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/admin/api/settings", get(get_settings).post(set_settings))
         .route("/admin/api/starter-vault", get(crate::starter::starter_vault))
         .route("/admin/api/overview", get(overview))
+        .route("/admin/api/activity", get(activity))
+        .route("/admin/api/activity/events", get(activity_events))
         .route("/admin/api/vaults", post(create_vault))
         .route("/admin/api/search", get(search_all))
         .route("/admin/api/vaults/{vault}/files", get(files))
@@ -309,12 +311,41 @@ struct ChangeOut {
     at: i64,
 }
 
+#[derive(Deserialize)]
+struct Range {
+    from: i64,
+    to: i64,
+}
+
+/// Year graph for another period (the browser asks for a calendar year in its own time zone).
+async fn activity(
+    State(app): State<Arc<App>>,
+    _a: Admin,
+    Query(r): Query<Range>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let activity = blocking(move || app.store.activity(r.from, r.to)).await?;
+    Ok(Json(json!({ "activity": activity })))
+}
+
+/// The day list behind a square of the year graph.
+async fn activity_events(
+    State(app): State<Arc<App>>,
+    _a: Admin,
+    Query(r): Query<Range>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let events = blocking(move || app.store.events(r.from, r.to)).await?;
+    Ok(Json(json!({ "events": events })))
+}
+
 async fn overview(State(app): State<Arc<App>>, _a: Admin) -> Result<Json<serde_json::Value>, Error> {
     let search = app.store.search_mode().as_str();
     // A year plus a week: the graph starts on a week boundary.
-    let since = crate::store::now() - 372 * 86400;
-    let (vaults, recent, activity) =
-        blocking(move || Ok((app.store.vaults()?, app.store.recent(300)?, app.store.activity(since)?))).await?;
+    let now = crate::store::now();
+    let since = now - 372 * 86400;
+    let (vaults, recent, activity, activity_from) = blocking(move || {
+        Ok((app.store.vaults()?, app.store.recent(300)?, app.store.activity(since, now)?, app.store.activity_start()?))
+    })
+    .await?;
     let vaults: Vec<VaultOut> = vaults
         .into_iter()
         .map(|v| VaultOut { name: v.name, files: v.files, size: v.size, changed_at: v.changed_at })
@@ -331,7 +362,9 @@ async fn overview(State(app): State<Arc<App>>, _a: Admin) -> Result<Json<serde_j
             at: r.created_at,
         })
         .collect();
-    Ok(Json(json!({"vaults": vaults, "recent": recent, "activity": activity, "search": search})))
+    Ok(Json(
+        json!({"vaults": vaults, "recent": recent, "activity": activity, "activity_from": activity_from, "search": search}),
+    ))
 }
 
 #[derive(Serialize)]

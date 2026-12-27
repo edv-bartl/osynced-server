@@ -40,6 +40,13 @@ const TEXTS = {
       "heat.day": "{n} changes on {date}",
       "heat.less": "Less",
       "heat.more": "More",
+      "heat.last": "Last 12 months",
+      "heat.totalYear": "{n} changes in {year}",
+      "heat.dayTitle": "{date}: {n} changes",
+      "heat.dayEmpty": "{date}: no changes kept",
+      "heat.beforeSync": "before sync",
+      "tag.created": "created",
+      "tag.changedBefore": "last change before sync",
       "ev.one": "{device} changed {file} in {vault}",
       "ev.many": "{device} changed {n} files in {vault}",
       "tag.new": "new",
@@ -115,7 +122,7 @@ const TEXTS = {
       "set.keepDays": "Keep old versions (days)",
       "set.save": "Save",
       "set.keepFixed": "Set by <code>OSYNCED_KEEP_DAYS</code> when the server starts.",
-      "set.keepHelp": "Older versions are deleted; the current version of every file always stays. A device that was offline for longer gets the server version instead of a merge; its version goes into the history.",
+      "set.keepHelp": "0 keeps all versions. Otherwise older versions are deleted (they then also disappear from the year graph); the current version of every file always stays. A device that was offline for longer gets the server version instead of a merge; its version goes into the history.",
       "set.search": "Search",
       "set.searchOff": "Off (file names only)",
       "set.searchText": "Exact search over the text",
@@ -170,6 +177,13 @@ const TEXTS = {
       "heat.day": "{n} Änderungen am {date}",
       "heat.less": "Weniger",
       "heat.more": "Mehr",
+      "heat.last": "Letzte 12 Monate",
+      "heat.totalYear": "{n} Änderungen in {year}",
+      "heat.dayTitle": "{date}: {n} Änderungen",
+      "heat.dayEmpty": "{date}: keine Änderungen gespeichert",
+      "heat.beforeSync": "vor dem Sync",
+      "tag.created": "angelegt",
+      "tag.changedBefore": "letzte Änderung vor dem Sync",
       "ev.one": "{device} hat {file} in {vault} geändert",
       "ev.many": "{device} hat {n} Dateien in {vault} geändert",
       "tag.new": "neu",
@@ -243,7 +257,7 @@ const TEXTS = {
       "set.keepDays": "Alte Versionen aufheben (Tage)",
       "set.save": "Speichern",
       "set.keepFixed": "Festgelegt über <code>OSYNCED_KEEP_DAYS</code> beim Start des Servers.",
-      "set.keepHelp": "Ältere Versionen werden gelöscht, die aktuelle Version jeder Datei bleibt immer. Ein Gerät, das länger offline war, bekommt den Server-Stand statt eines Merges; seine Version landet im Verlauf.",
+      "set.keepHelp": "0 behält alle Versionen. Sonst werden ältere gelöscht (sie fehlen dann auch in der Jahresgrafik); die aktuelle Version jeder Datei bleibt immer. Ein Gerät, das länger offline war, bekommt den Server-Stand statt eines Merges; seine Version landet im Verlauf.",
       "set.search": "Suche",
       "set.searchOff": "Aus (nur Dateinamen)",
       "set.searchText": "Exakt-Suche über den Text",
@@ -397,13 +411,12 @@ async function showOverview() {
       ${o.vaults.length > 1 ? `<select id="ov" style="${sel}"><option value="">${tr("search.allVaults")}</option>${o.vaults.map((v) => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join("")}</select>` : ""}
       <button class="primary" type="submit">${tr("search.button")}</button></form>` : "";
   view(shell("home", `<h1>${tr("nav.home")}</h1>${search}
-    ${o.vaults.length ? heatmap(o.activity) : ""}
+    ${o.vaults.length ? `<div class="panel pad heat" id="heat"></div>` : ""}
     ${o.vaults.length ? `<h2>${tr("activity")}</h2>
     <div class="panel feed" style="margin-bottom:24px">${feed || `<div class="pad muted">${tr("noChanges")}</div>`}</div>` : ""}
     ${o.vaults.length ? `<div class="panel list" style="max-width:640px">${vaultRows}</div>` : `<div class="panel pad muted">${tr("noData")}</div>`}`));
   bindShell();
-  const hs = document.querySelector(".heat .scroll");
-  if (hs) hs.scrollLeft = hs.scrollWidth; // narrow screens: show the recent weeks
+  if (o.vaults.length) initHeat(o.activity, o.activity_from);
   document.getElementById("os")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const q = document.getElementById("oq").value.trim();
@@ -413,58 +426,110 @@ async function showOverview() {
 }
 
 /** Year graph like GitHub's contributions: one square per day (weeks from Monday), darker = more
- *  changes. The server sends counts per hour; days are bucketed here, in the browser's time zone. */
-function heatmap(hours) {
-  const key = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+ *  changes; a year list beside it, and a click on a day lists what happened then. Counts come per
+ *  hour from the server and are bucketed into days of the browser's time zone. */
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+const fmtDay = (d) => d.toLocaleDateString(LANG, { day: "numeric", month: "short", year: "numeric" });
+
+function initHeat(lastYear, from) {
+  const el = document.getElementById("heat");
+  const now = new Date();
+  const first = from ? new Date(from * 1000).getFullYear() : now.getFullYear();
+  const years = [];
+  for (let y = now.getFullYear(); y >= first; y--) years.push(y);
+  const show = async (sel) => {
+    let hours = lastYear, start, end;
+    end = new Date(now);
+    end.setHours(0, 0, 0, 0);
+    if (sel === "last") {
+      start = new Date(end);
+      start.setDate(start.getDate() - 364);
+    } else {
+      start = new Date(sel, 0, 1);
+      end = new Date(sel, 11, 31);
+      hours = (await api("GET", `/admin/api/activity?from=${start / 1000}&to=${new Date(sel + 1, 0, 1) / 1000}`)).activity;
+    }
+    el.innerHTML = heatmap(hours, start, end, sel, years);
+    el.querySelectorAll(".years button").forEach((b) => b.addEventListener("click", () => show(b.dataset.y === "last" ? "last" : Number(b.dataset.y))));
+    el.querySelectorAll("rect[data-d]").forEach((r) => r.addEventListener("click", () => {
+      el.querySelectorAll("rect.sel").forEach((x) => x.classList.remove("sel"));
+      r.classList.add("sel");
+      showDay(new Date(Number(r.dataset.d)));
+    }));
+    const sc = el.querySelector(".scroll");
+    if (sc) sc.scrollLeft = sc.scrollWidth; // narrow screens: show the recent weeks
+  };
+  show("last").catch((e) => { el.textContent = e.message; });
+}
+
+async function showDay(day) {
+  const out = document.getElementById("heat-day");
+  const next = new Date(day);
+  next.setDate(next.getDate() + 1);
+  const { events } = await api("GET", `/admin/api/activity/events?from=${day / 1000}&to=${next / 1000 - 1}`);
+  if (!events.length) { out.innerHTML = `<p class="small muted">${esc(tr("heat.dayEmpty", { date: fmtDay(day) }))}</p>`; return; }
+  // Same shape as the overview's recent changes, so the feed grouping and rows apply.
+  const items = events.map((e) => ({
+    vault: e.vault, path: e.path, at: e.at, rev: e.rev,
+    device: e.device || tr("heat.beforeSync"),
+    deleted: e.kind === "deleted", merged: e.kind === "merged", kind: e.kind, atRev: true,
+  }));
+  out.innerHTML = `<p class="small"><b>${esc(tr("heat.dayTitle", { date: fmtDay(day), n: events.length }))}</b></p>
+    <div class="feed">${activity(items, Infinity).map(eventHtml).join("")}</div>`;
+}
+
+function heatmap(hours, start, end, sel, years) {
   const byDay = new Map();
   for (const [h, n] of hours) {
-    const k = key(new Date(h * 3600 * 1000));
+    const k = dayKey(new Date(h * 3600 * 1000));
     byDay.set(k, (byDay.get(k) || 0) + n);
   }
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const start = new Date(today);
-  start.setDate(start.getDate() - 364);
-  start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); // back to Monday
+  const first = new Date(start);
+  first.setDate(first.getDate() - ((first.getDay() + 6) % 7)); // back to Monday
   const days = [];
-  for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) days.push({ date: new Date(d), n: byDay.get(key(d)) || 0 });
-
+  for (const d = new Date(first); d <= end; d.setDate(d.getDate() + 1)) {
+    days.push({ date: new Date(d), n: byDay.get(dayKey(d)) || 0, inside: d >= start });
+  }
   // Levels by quartiles of the active days, so one huge day does not wash out the rest.
-  const nz = days.map((d) => d.n).filter((n) => n > 0).sort((a, b) => a - b);
+  const nz = days.filter((d) => d.inside && d.n > 0).map((d) => d.n).sort((a, b) => a - b);
   const q = [0.25, 0.5, 0.75].map((p) => nz[Math.floor(p * (nz.length - 1))] ?? 0);
   const level = (n) => (n === 0 ? 0 : n <= q[0] ? 1 : n <= q[1] ? 2 : n <= q[2] ? 3 : 4);
 
   const STEP = 14, CELL = 11, LEFT = 30, TOP = 18;
   const weeks = Math.ceil(days.length / 7);
-  const fmtDay = (d) => d.toLocaleDateString(LANG, { day: "numeric", month: "short", year: "numeric" });
   let cells = "", months = "", lastLabel = -9;
   days.forEach((d, i) => {
     const col = Math.floor(i / 7), row = i % 7;
-    cells += `<rect class="l${level(d.n)}" x="${LEFT + col * STEP}" y="${TOP + row * STEP}" width="${CELL}" height="${CELL}" rx="2"><title>${esc(tr("heat.day", { n: d.n, date: fmtDay(d.date) }))}</title></rect>`;
+    if (d.inside) {
+      cells += `<rect class="l${level(d.n)}" data-d="${d.date.getTime()}" x="${LEFT + col * STEP}" y="${TOP + row * STEP}" width="${CELL}" height="${CELL}" rx="2"><title>${esc(tr("heat.day", { n: d.n, date: fmtDay(d.date) }))}</title></rect>`;
+    }
     if (row === 0 && d.date.getDate() <= 7 && col - lastLabel >= 3) {
       months += `<text x="${LEFT + col * STEP}" y="11">${esc(d.date.toLocaleDateString(LANG, { month: "short" }))}</text>`;
       lastLabel = col;
     }
   });
   const wd = [0, 2, 4].map((r) => `<text x="0" y="${TOP + r * STEP + 9}">${esc(new Date(2024, 0, 1 + r).toLocaleDateString(LANG, { weekday: "short" }))}</text>`).join("");
-  const total = days.reduce((a, d) => a + d.n, 0);
+  const total = days.filter((d) => d.inside).reduce((a, d) => a + d.n, 0).toLocaleString(LANG);
+  const title = sel === "last" ? tr("heat.total", { n: total }) : tr("heat.totalYear", { n: total, year: sel });
   const legend = [0, 1, 2, 3, 4].map((l) => `<svg width="${CELL}" height="${CELL}"><rect class="l${l}" width="${CELL}" height="${CELL}" rx="2"/></svg>`).join("");
-  return `<div class="panel pad heat">
-    <div class="small" style="margin-bottom:8px"><b>${esc(tr("heat.total", { n: total.toLocaleString(LANG) }))}</b></div>
-    <div class="scroll"><svg width="${LEFT + weeks * STEP}" height="${TOP + 7 * STEP}" role="img" aria-label="${esc(tr("heat.total", { n: total }))}">${months}${wd}${cells}</svg></div>
-    <div class="legend small muted">${tr("heat.less")} ${legend} ${tr("heat.more")}</div></div>`;
+  const yearBtns = [["last", tr("heat.last")], ...years.map((y) => [String(y), String(y)])]
+    .map(([k, label]) => `<button data-y="${k}" class="${String(sel) === k ? "on" : ""}">${esc(label)}</button>`).join("");
+  return `<div class="heat-top"><b class="small">${esc(title)}</b><div class="years">${yearBtns}</div></div>
+    <div class="scroll"><svg width="${LEFT + weeks * STEP}" height="${TOP + 7 * STEP}" role="img" aria-label="${esc(title)}">${months}${wd}${cells}</svg></div>
+    <div class="legend small muted">${tr("heat.less")} ${legend} ${tr("heat.more")}</div>
+    <div id="heat-day"></div>`;
 }
 
 /** GitHub-style feed: consecutive changes by one device in one vault (no gap over 30 minutes)
  *  become one event; each file appears once per event, with its latest revision. */
 const GAP = 30 * 60;
 const MAX_EVENTS = 12;
-function activity(recent) {
+function activity(recent, maxEvents = MAX_EVENTS) {
   const events = [];
   let cur = null;
   for (const c of recent) { // newest first
     if (!cur || cur.vault !== c.vault || cur.device !== c.device || cur.from - c.at > GAP) {
-      if (events.length === MAX_EVENTS) break;
+      if (events.length === maxEvents) break;
       cur = { vault: c.vault, device: c.device, at: c.at, from: c.at, files: new Map() };
       events.push(cur);
     }
@@ -477,10 +542,14 @@ function activity(recent) {
 }
 
 function fileTags(f) {
+  if (f.kind === "created") return `<span class="tag">${tr("tag.created")}</span>`;
+  if (f.kind === "changed_before") return `<span class="tag">${tr("tag.changedBefore")}</span>`;
   return (f.deleted ? `<span class="tag red">${tr("tag.deleted")}</span>` : f.created ? `<span class="tag">${tr("tag.new")}</span>` : "")
     + (f.merged ? `<span class="tag">${tr("tag.merged")}</span>` : "");
 }
-const fileLink = (f) => (f.deleted ? `<span class="muted">${esc(f.path)}</span>` : `<a href="${fileUrl(f.vault, f.path)}">${esc(f.path)}</a>`);
+// Day lists link the revision itself (it is kept, or it would not be listed); the feed the current file.
+const fileLink = (f) => (f.deleted ? `<span class="muted">${esc(f.path)}</span>`
+  : `<a href="${fileUrl(f.vault, f.path, f.atRev && f.rev ? f.rev : 0)}">${esc(f.path)}</a>`);
 
 function eventHtml(e) {
   const files = [...e.files.values()];
@@ -1010,7 +1079,7 @@ async function showSettings() {
     <div class="panel pad"><h2 style="margin-top:0">${tr("set.history")}</h2>
     <form id="kf">
       <label class="small muted" for="kd">${tr("set.keepDays")}</label>
-      <div class="row"><input type="number" id="kd" min="1" max="3650" value="${st.keep_days}" ${st.keep_days_fixed ? "disabled" : ""} style="max-width:120px;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text)">
+      <div class="row"><input type="number" id="kd" min="0" max="3650" value="${st.keep_days}" ${st.keep_days_fixed ? "disabled" : ""} style="max-width:120px;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text)">
       ${st.keep_days_fixed ? "" : `<button class="primary" type="submit">${tr("set.save")}</button>`}</div>
       <div class="err" id="kerr"></div></form>
     <p class="small muted">${st.keep_days_fixed
@@ -1068,7 +1137,8 @@ async function showSettings() {
     e.preventDefault();
     const err = document.getElementById("kerr");
     const days = Number(document.getElementById("kd").value);
-    if (days < st.keep_days && !e.submitter?.dataset.confirmed) {
+    const shrinks = days !== 0 && (st.keep_days === 0 || days < st.keep_days);
+    if (shrinks && !e.submitter?.dataset.confirmed) {
       err.style.color = "";
       err.textContent = tr("set.confirmShrink", { n: days });
       if (e.submitter) e.submitter.dataset.confirmed = "1";
