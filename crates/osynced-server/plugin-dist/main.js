@@ -76,6 +76,32 @@ var en = {
   "settings.connect": "Connect to server",
   "settings.connectDesc": "Opens a link. Sign in there and allow this device. No token to type.",
   "settings.connectButton": "Connect",
+  "cmd.template": "Save settings as template for new devices",
+  "settings.template": "Settings template",
+  "settings.templateDesc": "Snapshot of this device's settings and plugins; new devices get it with the starter vault. Existing devices are never changed.",
+  "tpl.title": "Settings template for new devices",
+  "tpl.scanning": "Reading your settings \u2026",
+  "tpl.intro": "A one-time snapshot. New devices get it through the starter vault from the server's web interface. Your other devices are never changed. Window layout and osynced's own connection are never included.",
+  "tpl.app": "Editor & app",
+  "tpl.appDesc": "app.json",
+  "tpl.appearance": "Appearance",
+  "tpl.appearanceDesc": "theme, font size, CSS snippets",
+  "tpl.core": "Core plugins",
+  "tpl.coreDesc": "which are on, and their settings (daily notes, templates, \u2026)",
+  "tpl.hotkeys": "Hotkeys",
+  "tpl.hotkeysDesc": "usually only useful on desktop",
+  "tpl.plugins": "Community plugins",
+  "tpl.pluginsDesc": "{n} enabled; choose each below. Obsidian updates them from the catalogue",
+  "tpl.other": "Other files",
+  "tpl.otherDesc": "unknown files in the config folder, often caches or indexes of plugins: {list}",
+  "tpl.pluginSettingsOf": "\u21B3 its settings",
+  "tpl.secret": "may contain credentials",
+  "tpl.desktopOnly": "desktop only",
+  "tpl.total": "{n} files, {size}",
+  "tpl.cancel": "Cancel",
+  "tpl.save": "Save template",
+  "tpl.saved": "Template saved ({n} files).",
+  "tpl.serverTooOld": "The server does not support templates yet (update the osynced server).",
   "activity.empty": "Nothing has been transferred since Obsidian started.",
   "activity.legend": "\u2191 uploaded \xB7 \u2193 downloaded \xB7 \u2195 merged \xB7 \u2715 deleted \xB7 \u26A0 conflict/error"
 };
@@ -121,6 +147,32 @@ var de = {
   "settings.connect": "Mit Server verbinden",
   "settings.connectDesc": "\xD6ffnet einen Link. Dort meldest du dich an und l\xE4sst dieses Ger\xE4t zu. Kein Token zum Abtippen.",
   "settings.connectButton": "Verbinden",
+  "cmd.template": "Einstellungen als Vorlage f\xFCr neue Ger\xE4te speichern",
+  "settings.template": "Einstellungs-Vorlage",
+  "settings.templateDesc": "Momentaufnahme der Einstellungen und Plugins dieses Ger\xE4ts; neue Ger\xE4te bekommen sie mit dem Start-Vault. Bestehende Ger\xE4te werden nie ver\xE4ndert.",
+  "tpl.title": "Einstellungs-Vorlage f\xFCr neue Ger\xE4te",
+  "tpl.scanning": "Lese deine Einstellungen \u2026",
+  "tpl.intro": "Eine einmalige Momentaufnahme. Neue Ger\xE4te bekommen sie \xFCber den Start-Vault aus der Weboberfl\xE4che des Servers. Deine anderen Ger\xE4te werden nie ver\xE4ndert. Fensterlayout und die Verbindung von osynced kommen nie mit.",
+  "tpl.app": "Editor & App",
+  "tpl.appDesc": "app.json",
+  "tpl.appearance": "Darstellung",
+  "tpl.appearanceDesc": "Theme, Schriftgr\xF6\xDFe, CSS-Snippets",
+  "tpl.core": "Core-Plugins",
+  "tpl.coreDesc": "welche aktiv sind, und ihre Einstellungen (Tagesnotizen, Vorlagen, \u2026)",
+  "tpl.hotkeys": "Tastenk\xFCrzel",
+  "tpl.hotkeysDesc": "meist nur am Desktop sinnvoll",
+  "tpl.plugins": "Community-Plugins",
+  "tpl.pluginsDesc": "{n} aktiv, unten einzeln w\xE4hlbar. Obsidian aktualisiert sie \xFCber den Katalog",
+  "tpl.other": "Sonstige Dateien",
+  "tpl.otherDesc": "unbekannte Dateien im Config-Ordner, oft Caches oder Indizes von Plugins: {list}",
+  "tpl.pluginSettingsOf": "\u21B3 Einstellungen dazu",
+  "tpl.secret": "enth\xE4lt evtl. Zugangsdaten",
+  "tpl.desktopOnly": "nur Desktop",
+  "tpl.total": "{n} Dateien, {size}",
+  "tpl.cancel": "Abbrechen",
+  "tpl.save": "Vorlage speichern",
+  "tpl.saved": "Vorlage gespeichert ({n} Dateien).",
+  "tpl.serverTooOld": "Der Server kann noch keine Vorlagen (osynced-Server aktualisieren).",
   "activity.empty": "Seit dem Start von Obsidian wurde noch nichts \xFCbertragen.",
   "activity.legend": "\u2191 hochgeladen \xB7 \u2193 heruntergeladen \xB7 \u2195 zusammengef\xFChrt \xB7 \u2715 gel\xF6scht \xB7 \u26A0 Konflikt/Fehler"
 };
@@ -135,8 +187,214 @@ function t(key, vars = {}) {
   return text.replace(/\{(\w+)\}/g, (m, k) => k === "name" ? NAME : k in vars ? String(vars[k]) : m);
 }
 
-// src/main.ts
+// src/template.ts
 var import_obsidian2 = require("obsidian");
+var NEVER = /^(workspace|workspaces)(-mobile)?\.json$|^plugins\/(osynced|o-synced|o-sync)\//;
+var CORE = /* @__PURE__ */ new Set([
+  "core-plugins.json",
+  "core-plugins-migration.json",
+  "daily-notes.json",
+  "templates.json",
+  "graph.json",
+  "types.json",
+  "page-preview.json",
+  "zk-prefixer.json",
+  "note-composer.json",
+  "command-palette.json",
+  "backlink.json",
+  "switcher.json",
+  "canvas.json",
+  "file-recovery.json",
+  "bookmarks.json",
+  "starred.json",
+  "outgoing-link.json",
+  "slides.json",
+  "word-count.json",
+  "properties.json",
+  "bases.json",
+  "webviewer.json"
+]);
+var SECRET_KEY = /(token|secret|passw|api[-_]?key|apikey|auth|bearer|credential|private[-_]?key|cookie)/i;
+var sum = (e) => e.reduce((n, x) => n + x.size, 0);
+var fmt = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+function hasSecret(v) {
+  if (Array.isArray(v)) return v.some(hasSecret);
+  if (v && typeof v === "object") {
+    return Object.entries(v).some(
+      ([k, x]) => SECRET_KEY.test(k) && typeof x === "string" && x.length > 0 || hasSecret(x)
+    );
+  }
+  return false;
+}
+async function scan(app) {
+  const ad = app.vault.adapter;
+  const dir = app.vault.configDir;
+  const size = async (p) => (await ad.stat(`${dir}/${p}`))?.size ?? 0;
+  const entry = async (p) => ({ path: p, size: await size(p) });
+  const walk = async (rel) => {
+    if (!await ad.exists(`${dir}/${rel}`)) return [];
+    const l = await ad.list(`${dir}/${rel}`);
+    const out = [];
+    for (const f of l.files) {
+      const p = f.slice(dir.length + 1);
+      if (!p.split("/").some((c) => c.startsWith("."))) out.push(await entry(p));
+    }
+    for (const d of l.folders) out.push(...await walk(d.slice(dir.length + 1)));
+    return out;
+  };
+  const top = (await ad.list(dir)).files.map((f) => f.slice(dir.length + 1)).filter((p) => p.endsWith(".json") && !NEVER.test(p));
+  const s = { app: [], appearance: [], core: [], hotkeys: [], pluginList: [], plugins: [], other: [] };
+  for (const p of top) {
+    const e = await entry(p);
+    if (p === "app.json") s.app.push(e);
+    else if (p === "appearance.json") s.appearance.push(e);
+    else if (p === "hotkeys.json") s.hotkeys.push(e);
+    else if (p === "community-plugins.json") s.pluginList.push(e);
+    else if (CORE.has(p)) s.core.push(e);
+    else s.other.push(e);
+  }
+  s.appearance.push(...await walk("themes"), ...await walk("snippets"));
+  let enabled = [];
+  try {
+    enabled = JSON.parse(await ad.read(`${dir}/community-plugins.json`));
+  } catch {
+  }
+  if (await ad.exists(`${dir}/plugins`)) {
+    for (const folder of (await ad.list(`${dir}/plugins`)).folders) {
+      const id = folder.split("/").pop() ?? "";
+      if (NEVER.test(`plugins/${id}/`)) continue;
+      let manifest = {};
+      try {
+        manifest = JSON.parse(await ad.read(`${folder}/manifest.json`));
+      } catch {
+        continue;
+      }
+      const code = [];
+      for (const f of ["main.js", "manifest.json", "styles.css"]) {
+        if (await ad.exists(`${folder}/${f}`)) code.push(await entry(`plugins/${id}/${f}`));
+      }
+      const pe = { id, name: manifest.name ?? id, enabled: enabled.includes(id), desktopOnly: !!manifest.isDesktopOnly, code };
+      if (await ad.exists(`${folder}/data.json`)) {
+        let secret = false;
+        try {
+          secret = hasSecret(JSON.parse(await ad.read(`${folder}/data.json`)));
+        } catch {
+        }
+        pe.data = { ...await entry(`plugins/${id}/data.json`), secret };
+      }
+      s.plugins.push(pe);
+    }
+  }
+  s.plugins.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
+  return s;
+}
+var TemplateModal = class extends import_obsidian2.Modal {
+  constructor(app, upload) {
+    super(app);
+    this.upload = upload;
+    this.pick = { app: true, appearance: true, core: true, hotkeys: false, plugins: true, other: false };
+    this.dataPick = /* @__PURE__ */ new Map();
+    this.pluginPick = /* @__PURE__ */ new Map();
+  }
+  async onOpen() {
+    this.setTitle(t("tpl.title"));
+    this.contentEl.createEl("p", { text: t("tpl.scanning") });
+    this.s = await scan(this.app);
+    for (const p of this.s.plugins) {
+      this.pluginPick.set(p.id, p.enabled);
+      if (p.data) this.dataPick.set(p.id, p.enabled && !p.data.secret && p.data.size < 1048576);
+    }
+    this.render();
+  }
+  selected() {
+    const s = this.s;
+    if (!s) return [];
+    const out = [];
+    if (this.pick.app) out.push(...s.app);
+    if (this.pick.appearance) out.push(...s.appearance);
+    if (this.pick.core) out.push(...s.core);
+    if (this.pick.hotkeys) out.push(...s.hotkeys);
+    if (this.pick.other) out.push(...s.other);
+    if (this.pick.plugins) {
+      out.push(...s.pluginList);
+      for (const p of this.pickedPlugins()) {
+        out.push(...p.code);
+        if (p.data && this.dataPick.get(p.id)) out.push(p.data);
+      }
+    }
+    return out;
+  }
+  pickedPlugins() {
+    return (this.s?.plugins ?? []).filter((p) => p.enabled && this.pluginPick.get(p.id));
+  }
+  refreshTotal() {
+    const files = this.selected();
+    this.totalEl?.setText(t("tpl.total", { n: files.length, size: fmt(sum(files)) }));
+  }
+  render() {
+    const s = this.s;
+    if (!s) return;
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("p", { text: t("tpl.intro"), cls: "setting-item-description" });
+    const cat = (key, name, desc, entries) => new import_obsidian2.Setting(el).setName(name).setDesc(`${desc} \xB7 ${fmt(sum(entries))}`).addToggle((tg) => tg.setValue(this.pick[key]).onChange((v) => {
+      this.pick[key] = v;
+      this.render();
+    }));
+    cat("app", t("tpl.app"), t("tpl.appDesc"), s.app);
+    cat("appearance", t("tpl.appearance"), t("tpl.appearanceDesc"), s.appearance);
+    cat("core", t("tpl.core"), t("tpl.coreDesc"), s.core);
+    cat("hotkeys", t("tpl.hotkeys"), t("tpl.hotkeysDesc"), s.hotkeys);
+    const active = s.plugins.filter((p) => p.enabled);
+    cat("plugins", t("tpl.plugins"), t("tpl.pluginsDesc", { n: active.length }), this.pickedPlugins().flatMap((p) => p.code));
+    if (s.other.length) {
+      const list = s.other.map((e) => `${e.path} (${fmt(e.size)})`).join(", ");
+      cat("other", t("tpl.other"), t("tpl.otherDesc", { list }), s.other);
+    }
+    if (this.pick.plugins) {
+      for (const p of active) {
+        const notes = [fmt(sum(p.code))];
+        if (p.desktopOnly) notes.push(t("tpl.desktopOnly"));
+        new import_obsidian2.Setting(el).setName(p.name).setDesc(notes.join(" \xB7 ")).setClass("osynced-indent").addToggle((tg) => tg.setValue(this.pluginPick.get(p.id) ?? false).onChange((v) => {
+          this.pluginPick.set(p.id, v);
+          this.render();
+        }));
+        if (p.data && this.pluginPick.get(p.id)) {
+          const dn = [fmt(p.data.size)];
+          if (p.data.secret) dn.push(t("tpl.secret"));
+          new import_obsidian2.Setting(el).setName(`${p.data.secret ? "\u{1F511} " : ""}${t("tpl.pluginSettingsOf")}`).setDesc(dn.join(" \xB7 ")).setClass("osynced-indent2").addToggle((tg) => tg.setValue(this.dataPick.get(p.id) ?? false).onChange((v) => {
+            this.dataPick.set(p.id, v);
+            this.refreshTotal();
+          }));
+        }
+      }
+    }
+    this.totalEl = el.createEl("p", { cls: "setting-item-description" });
+    this.refreshTotal();
+    new import_obsidian2.Setting(el).addButton((b) => b.setButtonText(t("tpl.cancel")).onClick(() => this.close())).addButton((b) => b.setButtonText(t("tpl.save")).setCta().onClick(async () => {
+      b.setDisabled(true);
+      try {
+        const files = [];
+        for (const f of this.selected()) {
+          const buf = f.path === "community-plugins.json" ? new TextEncoder().encode(JSON.stringify(this.pickedPlugins().map((p) => p.id))).buffer : await this.app.vault.adapter.readBinary(`${this.app.vault.configDir}/${f.path}`);
+          files.push({ path: f.path, data: (0, import_obsidian2.arrayBufferToBase64)(buf) });
+        }
+        await this.upload(files);
+        new import_obsidian2.Notice(t("tpl.saved", { n: files.length }));
+        this.close();
+      } catch (e) {
+        new import_obsidian2.Notice(`${NAME}: ${e.message ?? String(e)}`);
+        b.setDisabled(false);
+      }
+    }));
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/main.ts
+var import_obsidian3 = require("obsidian");
 var DEBOUNCE_MS = 2e3;
 var POLL_MS = 3e4;
 var MARK = "> [!conflict]";
@@ -149,7 +407,7 @@ async function sha256(data) {
   const d = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
 }
-var OSync = class extends import_obsidian2.Plugin {
+var OSync = class extends import_obsidian3.Plugin {
   constructor() {
     super(...arguments);
     this.queue = /* @__PURE__ */ new Set();
@@ -167,7 +425,14 @@ var OSync = class extends import_obsidian2.Plugin {
     this.runDown = [];
     this.flashTimer = null;
     this.statusText = "";
+    /** Live views of the status text (the settings row); called on every status change. */
+    this.statusListeners = /* @__PURE__ */ new Set();
     this.saveTimer = null;
+    /** Once per server + vault, after a clean sync: creation and change times of the synced files, so
+     *  the server's year graph also shows the time before this vault was synced. Later changes reach
+     *  the server live; the server ignores times after it first saw a file. */
+    /** Tried in this session already (an older server answers 404: retry on the next start only). */
+    this.timesTried = "";
   }
   async onload() {
     const saved = await this.loadData() ?? {};
@@ -175,7 +440,8 @@ var OSync = class extends import_obsidian2.Plugin {
       settings: { server: "", token: "", vault: "main", deviceName: "", ...saved.settings ?? {} },
       binding: saved.binding ?? "",
       lastSeq: saved.lastSeq ?? 0,
-      files: saved.files ?? {}
+      files: saved.files ?? {},
+      timesSent: saved.timesSent
     };
     this.status = this.addStatusBarItem();
     this.status.addClass("mod-clickable");
@@ -183,6 +449,15 @@ var OSync = class extends import_obsidian2.Plugin {
     this.setStatus("idle");
     this.addSettingTab(new OSyncSettings(this.app, this));
     this.addCommand({ id: "sync-now", name: t("cmd.sync"), callback: () => this.fullSync() });
+    this.addCommand({
+      id: "save-settings-template",
+      name: t("cmd.template"),
+      checkCallback: (checking) => {
+        if (!this.configured()) return false;
+        if (!checking) this.openTemplate();
+        return true;
+      }
+    });
     this.addCommand({
       id: "conflict-keep-this",
       name: t("cmd.keepThis"),
@@ -227,6 +502,7 @@ var OSync = class extends import_obsidian2.Plugin {
       this.setStatus("setup");
       return;
     }
+    this.setStatus("busy");
     const binding = `${this.server()}|${this.data.settings.vault}`;
     if (this.data.binding !== binding) {
       this.data.binding = binding;
@@ -244,14 +520,14 @@ var OSync = class extends import_obsidian2.Plugin {
   async pair() {
     const server = this.server();
     if (!/^https:\/\//.test(server) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(server)) {
-      new import_obsidian2.Notice(t("notice.needHttps"));
+      new import_obsidian3.Notice(t("notice.needHttps"));
       return;
     }
-    const platform = import_obsidian2.Platform.isIosApp ? "iOS" : import_obsidian2.Platform.isAndroidApp ? "Android" : import_obsidian2.Platform.isMacOS ? "Mac" : import_obsidian2.Platform.isWin ? "Windows" : "Linux";
+    const platform = import_obsidian3.Platform.isIosApp ? "iOS" : import_obsidian3.Platform.isAndroidApp ? "Android" : import_obsidian3.Platform.isMacOS ? "Mac" : import_obsidian3.Platform.isWin ? "Windows" : "Linux";
     const name = `Obsidian ${this.app.vault.getName()} (${platform})`;
     const form = (o) => new URLSearchParams(o).toString();
     const ct = "application/x-www-form-urlencoded";
-    const r = await (0, import_obsidian2.requestUrl)({
+    const r = await (0, import_obsidian3.requestUrl)({
       url: `${server}/oauth/device_authorization`,
       method: "POST",
       contentType: ct,
@@ -259,7 +535,7 @@ var OSync = class extends import_obsidian2.Plugin {
       throw: false
     });
     if (r.status !== 200) {
-      new import_obsidian2.Notice(t("notice.serverStatus", { status: r.status }));
+      new import_obsidian3.Notice(t("notice.serverStatus", { status: r.status }));
       return;
     }
     const d = r.json;
@@ -271,7 +547,7 @@ var OSync = class extends import_obsidian2.Plugin {
     for (; ; ) {
       await sleep(interval);
       if (modal.closedByUser) return;
-      const p = await (0, import_obsidian2.requestUrl)({
+      const p = await (0, import_obsidian3.requestUrl)({
         url: `${server}/oauth/token`,
         method: "POST",
         contentType: ct,
@@ -297,6 +573,21 @@ var OSync = class extends import_obsidian2.Plugin {
       return;
     }
   }
+  /** Snapshot this device's settings as the vault's template for new devices (never synced back). */
+  openTemplate() {
+    new TemplateModal(this.app, async (files) => {
+      const r = await (0, import_obsidian3.requestUrl)({
+        url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/template`,
+        method: "PUT",
+        headers: { Authorization: `Bearer ${this.data.settings.token}` },
+        contentType: "application/json",
+        body: JSON.stringify({ files }),
+        throw: false
+      });
+      if (r.status === 404 || r.status === 405) throw new Error(t("tpl.serverTooOld"));
+      if (r.status >= 400) throw new Error(`${r.status} ${r.text}`);
+    }).open();
+  }
   async unpair() {
     this.closeWs();
     this.data.settings.token = "";
@@ -314,6 +605,7 @@ var OSync = class extends import_obsidian2.Plugin {
     }[s];
     this.statusText = text;
     this.status.setText(text);
+    this.statusListeners.forEach((f) => f());
     this.status.setAttr("aria-label", t("status.tooltip"));
   }
   log(icon, path, note) {
@@ -399,14 +691,39 @@ var OSync = class extends import_obsidian2.Plugin {
       this.persist();
       if (ok) this.lastSync = Date.now();
       this.setStatus(ok ? "idle" : "offline");
+      if (ok && this.data.timesSent !== this.data.binding) void this.sendFileTimesOnce();
       if (ok && this.runDown.length === 1) this.flash(t("status.downFile", { file: this.runDown[0].split("/").pop() ?? "" }));
       else if (ok && this.runDown.length > 1) this.flash(t("status.downMany", { n: this.runDown.length }));
+    }
+  }
+  async sendFileTimesOnce() {
+    const binding = this.data.binding;
+    if (this.timesTried === binding) return;
+    this.timesTried = binding;
+    try {
+      const files = this.app.vault.getFiles().filter((f) => this.data.files[f.path]?.hash).map((f) => ({ path: f.path, ctime: Math.floor(Math.min(f.stat.ctime, f.stat.mtime) / 1e3), mtime: Math.floor(f.stat.mtime / 1e3) }));
+      const r = await (0, import_obsidian3.requestUrl)({
+        url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/file-times`,
+        method: "PUT",
+        headers: { Authorization: `Bearer ${this.data.settings.token}` },
+        contentType: "application/json",
+        body: JSON.stringify({ files }),
+        throw: false
+      });
+      if (r.status === 200 && this.data.binding === binding) {
+        this.data.timesSent = binding;
+        this.persist();
+      } else if (r.status !== 404 && r.status !== 405) {
+        console.warn("osynced file times", r.status, r.text);
+      }
+    } catch (e) {
+      console.warn("osynced file times", e);
     }
   }
   // ---- server --------------------------------------------------------------------------
   async api(method, path, query, body) {
     const qs = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString();
-    const r = await (0, import_obsidian2.requestUrl)({
+    const r = await (0, import_obsidian3.requestUrl)({
       url: `${this.server()}${path}${qs ? "?" + qs : ""}`,
       method,
       headers: { Authorization: `Bearer ${this.data.settings.token}` },
@@ -426,7 +743,7 @@ var OSync = class extends import_obsidian2.Plugin {
   // ---- local files ---------------------------------------------------------------------
   async readLocal(path) {
     const f = this.app.vault.getAbstractFileByPath(path);
-    if (f instanceof import_obsidian2.TFile) return this.app.vault.readBinary(f);
+    if (f instanceof import_obsidian3.TFile) return this.app.vault.readBinary(f);
     return null;
   }
   /** Write only if the file still has hash `expected` (null = missing). Returns false otherwise. */
@@ -435,7 +752,7 @@ var OSync = class extends import_obsidian2.Plugin {
     const curHash = cur ? await sha256(cur) : null;
     if (curHash !== expected && curHash !== await sha256(data)) return false;
     const f = this.app.vault.getAbstractFileByPath(path);
-    if (f instanceof import_obsidian2.TFile) {
+    if (f instanceof import_obsidian3.TFile) {
       if (isText(path)) await this.app.vault.modify(f, new TextDecoder().decode(data));
       else await this.app.vault.modifyBinary(f, data);
     } else {
@@ -450,7 +767,7 @@ var OSync = class extends import_obsidian2.Plugin {
     for (const part of dir.split("/")) {
       cur = cur ? `${cur}/${part}` : part;
       const f = this.app.vault.getAbstractFileByPath(cur);
-      if (!(f instanceof import_obsidian2.TFolder)) await this.app.vault.createFolder(cur);
+      if (!(f instanceof import_obsidian3.TFolder)) await this.app.vault.createFolder(cur);
     }
   }
   // ---- sync ----------------------------------------------------------------------------
@@ -476,10 +793,10 @@ var OSync = class extends import_obsidian2.Plugin {
           const data = await this.blob(r.hash);
           if (!await this.writeLocal(path, data, hash)) return "retry";
           if (r.stale) {
-            new import_obsidian2.Notice(t("notice.stale", { path }));
+            new import_obsidian3.Notice(t("notice.stale", { path }));
             this.log("\u2913", path, t("log.stale"));
           } else if (r.conflicts > 0) {
-            new import_obsidian2.Notice(t("notice.conflict", { path }));
+            new import_obsidian3.Notice(t("notice.conflict", { path }));
             this.log("\u26A0", path, t("log.conflict"));
           } else {
             this.log("\u2195", path, t("log.merged"));
@@ -496,7 +813,7 @@ var OSync = class extends import_obsidian2.Plugin {
         } else if (r.hash) {
           if (!await this.writeLocal(path, await this.blob(r.hash), null)) return "retry";
           this.data.files[path] = { rev: r.rev, hash: r.hash };
-          new import_obsidian2.Notice(t("notice.restored", { path }));
+          new import_obsidian3.Notice(t("notice.restored", { path }));
           this.log("\u21BA", path, t("log.restored"));
         }
       }
@@ -529,7 +846,7 @@ var OSync = class extends import_obsidian2.Plugin {
     return dirty;
   }
   async apply(c, dirty) {
-    if (isIgnored(c.path) || c.path !== (0, import_obsidian2.normalizePath)(c.path) || c.path.split("/").includes("..")) return;
+    if (isIgnored(c.path) || c.path !== (0, import_obsidian3.normalizePath)(c.path) || c.path.split("/").includes("..")) return;
     const st = this.data.files[c.path];
     if (st && st.rev >= c.rev) return;
     const cur = await this.readLocal(c.path);
@@ -545,7 +862,7 @@ var OSync = class extends import_obsidian2.Plugin {
     }
     if (c.hash === null) {
       const f = this.app.vault.getAbstractFileByPath(c.path);
-      if (f instanceof import_obsidian2.TFile) await this.app.fileManager.trashFile(f);
+      if (f instanceof import_obsidian3.TFile) await this.app.fileManager.trashFile(f);
       this.data.files[c.path] = { rev: c.rev, hash: null };
       this.log("\u2715", c.path, t("log.remoteDeleted"));
       this.runDown.push(c.path);
@@ -618,13 +935,13 @@ function resolveLines(lines, cursor, mode) {
 function resolveConflict(editor, mode) {
   const res = resolveLines(editor.getValue().split("\n"), editor.getCursor().line, mode);
   if (typeof res === "string") {
-    new import_obsidian2.Notice(`${NAME}: ${res}`);
+    new import_obsidian3.Notice(`${NAME}: ${res}`);
     return;
   }
   const last = editor.lastLine();
   editor.replaceRange(res.join("\n"), { line: 0, ch: 0 }, { line: last, ch: editor.getLine(last).length });
 }
-var OSyncSettings = class extends import_obsidian2.PluginSettingTab {
+var OSyncSettings = class extends import_obsidian3.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -659,15 +976,34 @@ var OSyncSettings = class extends import_obsidian2.PluginSettingTab {
         id: "status",
         name: t("settings.connected"),
         desc: t("settings.connectedDesc", { device: s.deviceName || t("settings.thisDevice"), status: this.plugin.statusText }),
-        visible: connected
+        visible: connected,
+        // Rendered by hand so the status stays live while the tab is open (desc alone is a snapshot).
+        render: (setting) => {
+          const paint = () => setting.setDesc(t("settings.connectedDesc", {
+            device: this.plugin.data.settings.deviceName || t("settings.thisDevice"),
+            status: this.plugin.statusText
+          }));
+          setting.setName(t("settings.connected"));
+          paint();
+          this.plugin.statusListeners.add(paint);
+          return () => {
+            this.plugin.statusListeners.delete(paint);
+          };
+        }
       },
       {
         name: t("settings.syncNow"),
         visible: connected,
         action: () => {
           void this.plugin.fullSync();
-          new import_obsidian2.Notice(t("notice.syncing"));
+          new import_obsidian3.Notice(t("notice.syncing"));
         }
+      },
+      {
+        name: t("settings.template"),
+        desc: t("settings.templateDesc"),
+        visible: connected,
+        action: () => this.plugin.openTemplate()
       },
       {
         name: t("settings.disconnect"),
@@ -684,7 +1020,7 @@ var OSyncSettings = class extends import_obsidian2.PluginSettingTab {
     await this.plugin.saveData(this.plugin.data);
   }
 };
-var PairModal = class extends import_obsidian2.Modal {
+var PairModal = class extends import_obsidian3.Modal {
   constructor(app, url, code) {
     super(app);
     this.url = url;
@@ -712,7 +1048,7 @@ var PairModal = class extends import_obsidian2.Modal {
     this.contentEl.empty();
   }
 };
-var ActivityModal = class extends import_obsidian2.Modal {
+var ActivityModal = class extends import_obsidian3.Modal {
   constructor(app, plugin) {
     super(app);
     this.plugin = plugin;
