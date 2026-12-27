@@ -311,7 +311,10 @@ struct ChangeOut {
 
 async fn overview(State(app): State<Arc<App>>, _a: Admin) -> Result<Json<serde_json::Value>, Error> {
     let search = app.store.search_mode().as_str();
-    let (vaults, recent) = blocking(move || Ok((app.store.vaults()?, app.store.recent(30)?))).await?;
+    // A year plus a week: the graph starts on a week boundary.
+    let since = crate::store::now() - 372 * 86400;
+    let (vaults, recent, activity) =
+        blocking(move || Ok((app.store.vaults()?, app.store.recent(300)?, app.store.activity(since)?))).await?;
     let vaults: Vec<VaultOut> = vaults
         .into_iter()
         .map(|v| VaultOut { name: v.name, files: v.files, size: v.size, changed_at: v.changed_at })
@@ -328,7 +331,7 @@ async fn overview(State(app): State<Arc<App>>, _a: Admin) -> Result<Json<serde_j
             at: r.created_at,
         })
         .collect();
-    Ok(Json(json!({"vaults": vaults, "recent": recent, "search": search})))
+    Ok(Json(json!({"vaults": vaults, "recent": recent, "activity": activity, "search": search})))
 }
 
 #[derive(Serialize)]

@@ -142,6 +142,26 @@ impl Store {
         if !has_note {
             db.execute_batch("ALTER TABLE revisions ADD COLUMN note TEXT")?;
         }
+        // Activity per hour and vault for the overview's year graph. Kept apart from `revisions`,
+        // which prune empties; filled by a trigger, backfilled once from the revisions still there.
+        let has_activity: bool =
+            db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'activity'", [], |r| {
+                r.get(0)
+            })?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS activity (
+               hour INTEGER NOT NULL, vault TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hour, vault));
+             CREATE TRIGGER IF NOT EXISTS revisions_activity AFTER INSERT ON revisions BEGIN
+               INSERT INTO activity (hour, vault, n) VALUES (NEW.created_at / 3600, NEW.vault, 1)
+                 ON CONFLICT (hour, vault) DO UPDATE SET n = n + 1;
+             END;",
+        )?;
+        if !has_activity {
+            db.execute_batch(
+                "INSERT INTO activity (hour, vault, n)
+                   SELECT created_at / 3600, vault, COUNT(*) FROM revisions GROUP BY 1, 2",
+            )?;
+        }
         Ok(Store {
             db: Mutex::new(db),
             blobs: dir.join("blobs"),
@@ -591,6 +611,16 @@ impl Store {
                 ))
             })?
             .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Changes per hour since `since` (unix seconds), all vaults: (hour since epoch, count).
+    /// Hours, not days, so the browser can bucket them into days of its own time zone.
+    pub fn activity(&self, since: i64) -> Result<Vec<(i64, u64)>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare("SELECT hour, SUM(n) FROM activity WHERE hour >= ?1 GROUP BY hour ORDER BY hour")?;
+        let rows =
+            st.query_map([since / 3600], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
 

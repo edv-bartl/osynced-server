@@ -35,7 +35,14 @@ const TEXTS = {
       "search.namesOnly": "Search file names…",
       "search.notes": "Search notes: name and content…",
       "search.button": "Search",
-      "recent": "Recent changes",
+      "activity": "Activity",
+      "heat.total": "{n} changes in the last year",
+      "heat.day": "{n} changes on {date}",
+      "heat.less": "Less",
+      "heat.more": "More",
+      "ev.one": "{device} changed {file} in {vault}",
+      "ev.many": "{device} changed {n} files in {vault}",
+      "tag.new": "new",
       "th.file": "File",
       "th.vault": "Vault",
       "th.device": "Device",
@@ -158,7 +165,14 @@ const TEXTS = {
       "search.namesOnly": "Dateinamen durchsuchen…",
       "search.notes": "Notizen durchsuchen: Name und Inhalt…",
       "search.button": "Suchen",
-      "recent": "Letzte Änderungen",
+      "activity": "Aktivität",
+      "heat.total": "{n} Änderungen im letzten Jahr",
+      "heat.day": "{n} Änderungen am {date}",
+      "heat.less": "Weniger",
+      "heat.more": "Mehr",
+      "ev.one": "{device} hat {file} in {vault} geändert",
+      "ev.many": "{device} hat {n} Dateien in {vault} geändert",
+      "tag.new": "neu",
       "th.file": "Datei",
       "th.device": "Gerät",
       "th.when": "Wann",
@@ -376,27 +390,107 @@ async function showOverview() {
   cache.vaults = o.vaults.map((v) => v.name);
   const vaultRows = o.vaults.map((v) => `<a class="item" href="#/v/${enc(v.name)}"><span class="name">🗄 <b>${esc(v.name)}</b></span>
       <span class="meta">${filesText(v.files)} · ${esc(size(v.size))} · ${v.changed_at ? esc(when(v.changed_at)) : esc(tr("vault.empty"))}</span></a>`).join("");
-  const recent = o.recent.map((c) => `<tr>
-      <td>${c.deleted ? `<span class="muted">${esc(c.path)}</span>` : `<a href="${fileUrl(c.vault, c.path)}">${esc(c.path)}</a>`}
-        ${c.deleted ? `<span class="tag red">${tr("tag.deleted")}</span>` : ""}${c.merged ? `<span class="tag">${tr("tag.merged")}</span>` : ""}</td>
-      <td class="muted">${esc(c.vault)}</td><td>${esc(c.device)}</td><td class="muted">${whenHtml(c.at)}</td></tr>`).join("");
+  const feed = activity(o.recent).map(eventHtml).join("");
   const sel = `font:inherit;padding:8px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--text)`;
   const search = o.vaults.length ? `<form id="os" class="row" style="margin-bottom:16px">
       <input type="search" id="oq" placeholder="${o.search === "off" ? tr("search.namesOnly") : tr("search.notes")}" autofocus>
       ${o.vaults.length > 1 ? `<select id="ov" style="${sel}"><option value="">${tr("search.allVaults")}</option>${o.vaults.map((v) => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join("")}</select>` : ""}
       <button class="primary" type="submit">${tr("search.button")}</button></form>` : "";
   view(shell("home", `<h1>${tr("nav.home")}</h1>${search}
-    ${o.vaults.length ? `<div class="panel list" style="max-width:640px">${vaultRows}</div>` : `<div class="panel pad muted">${tr("noData")}</div>`}
-    <h2>${tr("recent")}</h2>
-    <div class="panel scroll"><table><thead><tr><th>${tr("th.file")}</th><th>${tr("th.vault")}</th><th>${tr("th.device")}</th><th>${tr("th.when")}</th></tr></thead>
-    <tbody>${recent || `<tr><td colspan="4" class="muted">${tr("noChanges")}</td></tr>`}</tbody></table></div>`));
+    ${o.vaults.length ? heatmap(o.activity) : ""}
+    ${o.vaults.length ? `<h2>${tr("activity")}</h2>
+    <div class="panel feed" style="margin-bottom:24px">${feed || `<div class="pad muted">${tr("noChanges")}</div>`}</div>` : ""}
+    ${o.vaults.length ? `<div class="panel list" style="max-width:640px">${vaultRows}</div>` : `<div class="panel pad muted">${tr("noData")}</div>`}`));
   bindShell();
+  const hs = document.querySelector(".heat .scroll");
+  if (hs) hs.scrollLeft = hs.scrollWidth; // narrow screens: show the recent weeks
   document.getElementById("os")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const q = document.getElementById("oq").value.trim();
     const v = o.vaults.length > 1 ? document.getElementById("ov").value : o.vaults[0].name;
     if (q) location.hash = v ? `#/v/${enc(v)}/s/${enc(q)}` : `#/search/${enc(q)}`;
   });
+}
+
+/** Year graph like GitHub's contributions: one square per day (weeks from Monday), darker = more
+ *  changes. The server sends counts per hour; days are bucketed here, in the browser's time zone. */
+function heatmap(hours) {
+  const key = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const byDay = new Map();
+  for (const [h, n] of hours) {
+    const k = key(new Date(h * 3600 * 1000));
+    byDay.set(k, (byDay.get(k) || 0) + n);
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const start = new Date(today);
+  start.setDate(start.getDate() - 364);
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); // back to Monday
+  const days = [];
+  for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) days.push({ date: new Date(d), n: byDay.get(key(d)) || 0 });
+
+  // Levels by quartiles of the active days, so one huge day does not wash out the rest.
+  const nz = days.map((d) => d.n).filter((n) => n > 0).sort((a, b) => a - b);
+  const q = [0.25, 0.5, 0.75].map((p) => nz[Math.floor(p * (nz.length - 1))] ?? 0);
+  const level = (n) => (n === 0 ? 0 : n <= q[0] ? 1 : n <= q[1] ? 2 : n <= q[2] ? 3 : 4);
+
+  const STEP = 14, CELL = 11, LEFT = 30, TOP = 18;
+  const weeks = Math.ceil(days.length / 7);
+  const fmtDay = (d) => d.toLocaleDateString(LANG, { day: "numeric", month: "short", year: "numeric" });
+  let cells = "", months = "", lastLabel = -9;
+  days.forEach((d, i) => {
+    const col = Math.floor(i / 7), row = i % 7;
+    cells += `<rect class="l${level(d.n)}" x="${LEFT + col * STEP}" y="${TOP + row * STEP}" width="${CELL}" height="${CELL}" rx="2"><title>${esc(tr("heat.day", { n: d.n, date: fmtDay(d.date) }))}</title></rect>`;
+    if (row === 0 && d.date.getDate() <= 7 && col - lastLabel >= 3) {
+      months += `<text x="${LEFT + col * STEP}" y="11">${esc(d.date.toLocaleDateString(LANG, { month: "short" }))}</text>`;
+      lastLabel = col;
+    }
+  });
+  const wd = [0, 2, 4].map((r) => `<text x="0" y="${TOP + r * STEP + 9}">${esc(new Date(2024, 0, 1 + r).toLocaleDateString(LANG, { weekday: "short" }))}</text>`).join("");
+  const total = days.reduce((a, d) => a + d.n, 0);
+  const legend = [0, 1, 2, 3, 4].map((l) => `<svg width="${CELL}" height="${CELL}"><rect class="l${l}" width="${CELL}" height="${CELL}" rx="2"/></svg>`).join("");
+  return `<div class="panel pad heat">
+    <div class="small" style="margin-bottom:8px"><b>${esc(tr("heat.total", { n: total.toLocaleString(LANG) }))}</b></div>
+    <div class="scroll"><svg width="${LEFT + weeks * STEP}" height="${TOP + 7 * STEP}" role="img" aria-label="${esc(tr("heat.total", { n: total }))}">${months}${wd}${cells}</svg></div>
+    <div class="legend small muted">${tr("heat.less")} ${legend} ${tr("heat.more")}</div></div>`;
+}
+
+/** GitHub-style feed: consecutive changes by one device in one vault (no gap over 30 minutes)
+ *  become one event; each file appears once per event, with its latest revision. */
+const GAP = 30 * 60;
+const MAX_EVENTS = 12;
+function activity(recent) {
+  const events = [];
+  let cur = null;
+  for (const c of recent) { // newest first
+    if (!cur || cur.vault !== c.vault || cur.device !== c.device || cur.from - c.at > GAP) {
+      if (events.length === MAX_EVENTS) break;
+      cur = { vault: c.vault, device: c.device, at: c.at, from: c.at, files: new Map() };
+      events.push(cur);
+    }
+    cur.from = c.at;
+    const f = cur.files.get(c.path);
+    if (f) { f.created ||= c.rev === 1; f.merged ||= c.merged; }
+    else cur.files.set(c.path, { ...c, created: c.rev === 1 });
+  }
+  return events;
+}
+
+function fileTags(f) {
+  return (f.deleted ? `<span class="tag red">${tr("tag.deleted")}</span>` : f.created ? `<span class="tag">${tr("tag.new")}</span>` : "")
+    + (f.merged ? `<span class="tag">${tr("tag.merged")}</span>` : "");
+}
+const fileLink = (f) => (f.deleted ? `<span class="muted">${esc(f.path)}</span>` : `<a href="${fileUrl(f.vault, f.path)}">${esc(f.path)}</a>`);
+
+function eventHtml(e) {
+  const files = [...e.files.values()];
+  const vars = { device: `<b>${esc(e.device)}</b>`, vault: `<a href="#/v/${enc(e.vault)}">${esc(e.vault)}</a>` };
+  const time = `<span class="meta">${whenHtml(e.at)}</span>`;
+  if (files.length === 1) {
+    return `<div class="ev"><span class="what">${tr("ev.one", { ...vars, file: fileLink(files[0]) })}${fileTags(files[0])}</span>${time}</div>`;
+  }
+  const items = files.map((f) => `<li>${fileLink(f)}${fileTags(f)}</li>`).join("");
+  return `<details class="ev"><summary><span class="what">${tr("ev.many", { ...vars, n: files.length })}</span>${time}</summary><ul>${items}</ul></details>`;
 }
 
 /** Search across all vaults; every hit is labelled with its vault. */

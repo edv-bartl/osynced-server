@@ -74,6 +74,25 @@ pre.cmd { font-family: var(--mono); font-size: 12.5px; background: var(--code); 
 .tabs button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .hist a.item { padding: 7px 12px; }
 .hist .cur { background: var(--accent-soft); }
+.heat svg { display: block; }
+.heat text { font-size: 10px; fill: var(--muted); }
+.heat .l0 { fill: var(--code); }
+.heat .l1, .heat .l2, .heat .l3, .heat .l4 { fill: var(--accent); }
+.heat .l1 { fill-opacity: .3; } .heat .l2 { fill-opacity: .5; } .heat .l3 { fill-opacity: .75; }
+.heat .legend { display: flex; gap: 3px; align-items: center; justify-content: flex-end; margin-top: 6px; }
+.heat .legend svg { display: inline-block; }
+.feed .ev { border-bottom: 1px solid var(--line); }
+.feed .ev:last-child { border-bottom: 0; }
+.feed div.ev, .feed summary { display: flex; gap: 10px; align-items: baseline; padding: 9px 14px; }
+.feed summary { cursor: pointer; list-style: none; }
+.feed summary::-webkit-details-marker { display: none; }
+.feed summary::before { content: "▸"; color: var(--muted); width: 10px; }
+.feed details[open] summary::before { content: "▾"; }
+.feed div.ev::before { content: ""; width: 10px; }
+.feed .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.feed .meta { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.feed ul { margin: 0; padding: 0 14px 10px 44px; font-size: 14px; }
+.feed li { padding: 2px 0; overflow-wrap: anywhere; }
 
 /* rendered markdown */
 .md { padding: 8px 28px 24px; overflow-wrap: anywhere; }

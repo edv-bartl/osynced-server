@@ -236,6 +236,24 @@ fn prune_keeps_current_versions_and_recent_history() {
     assert_eq!(st.changes("main", 0).unwrap().changes.len(), 2);
 }
 
+#[test]
+fn activity_counts_survive_prune() {
+    let dir = TempDir::new().unwrap();
+    let st = Store::open(dir.path(), true).unwrap();
+    st.put_file("main", "a.md", 0, b"1\n", "x").unwrap();
+    st.put_file("main", "a.md", 1, b"2\n", "x").unwrap();
+    st.put_file("other", "b.md", 0, b"b\n", "y").unwrap();
+    let total = |st: &Store| st.activity(0).unwrap().iter().map(|(_, n)| n).sum::<u64>();
+    assert_eq!(total(&st), 3);
+    assert_eq!(st.prune(40, chrono_now() + 41 * 86400).unwrap().0, 1);
+    assert_eq!(total(&st), 3, "the year graph keeps pruned revisions");
+    // Reopening (migration path) neither loses nor doubles the counts.
+    drop(st);
+    let st = Store::open(dir.path(), true).unwrap();
+    assert_eq!(total(&st), 3);
+    assert!(st.activity(chrono_now() + 7200).unwrap().is_empty());
+}
+
 fn chrono_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
 }
