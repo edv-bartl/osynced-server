@@ -96,3 +96,8 @@ never in the URL.
 All files except paths with a component starting with `.` (i.e. not
 `.obsidian`, `.trash`, `.git`, `.osynced` and `.DS_Store`). Empty folders are not
 synced.
+
+**Daemon ignore file:** `<folder>/.osyncedignore` (gitignore syntax, local per device, never
+synced). Matching paths are skipped in both directions: no upload, no download, no delete
+(neither local nor on the server). When the file changes, the daemon pulls again from `seq` 0
+so that files which are no longer ignored arrive.

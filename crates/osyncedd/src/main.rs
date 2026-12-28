@@ -222,6 +222,7 @@ async fn run(
         let (mut pull, mut rescan, mut stats) = (false, false, false);
         let mut events = 0u64;
         let mut take = |ev: Ev, local: &mut BTreeSet<String>| match ev {
+            Ev::Local(p) if engine.is_ignore_file(&p) => rescan = true,
             Ev::Local(p) => {
                 events += 1;
                 local.extend(engine.expand(&p).unwrap_or_default())

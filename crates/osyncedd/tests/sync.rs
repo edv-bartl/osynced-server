@@ -340,3 +340,39 @@ async fn daemon_sends_file_times_of_new_uploads() {
     a.sync_all().await.unwrap();
     assert_eq!(store.activity(0, i64::MAX).unwrap(), act);
 }
+
+#[tokio::test]
+async fn osyncedignore_keeps_files_local_in_both_directions() {
+    let s = server().await;
+    let (da, mut a) = client(&s, &s.tokens.0);
+    let (db, mut b) = client(&s, &s.tokens.1);
+    // a ignores build/ and *.log: neither uploaded nor deleted on the server.
+    fs::write(da.path().join(".osyncedignore"), "# local only\nbuild/\n*.log\n!keep.log\n").unwrap();
+    a.reload_ignore().unwrap();
+    fs::create_dir_all(da.path().join("build/sub")).unwrap();
+    fs::write(da.path().join("build/sub/x.md"), "x\n").unwrap();
+    fs::write(da.path().join("debug.log"), "x\n").unwrap();
+    fs::write(da.path().join("keep.log"), "k\n").unwrap();
+    fs::write(da.path().join("n.md"), "n\n").unwrap();
+    a.sync_all().await.unwrap();
+    b.sync_all().await.unwrap();
+    assert!(db.path().join("n.md").exists());
+    assert!(db.path().join("keep.log").exists());
+    assert!(!db.path().join("build").exists());
+    assert!(!db.path().join("debug.log").exists());
+
+    // b uploads a file that a ignores: a does not download it.
+    fs::write(db.path().join("other.log"), "o\n").unwrap();
+    b.sync_all().await.unwrap();
+    a.sync_all().await.unwrap();
+    assert!(!da.path().join("other.log").exists());
+
+    // Deleting an ignored file that was synced before does not delete it on the server.
+    fs::write(da.path().join(".osyncedignore"), "n.md\n").unwrap();
+    a.sync_all().await.unwrap(); // reload: *.log no longer ignored → other.log arrives
+    assert_eq!(read(da.path(), "other.log"), "o\n");
+    fs::remove_file(da.path().join("n.md")).unwrap();
+    a.sync_all().await.unwrap();
+    b.sync_all().await.unwrap();
+    assert!(db.path().join("n.md").exists());
+}

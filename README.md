@@ -106,6 +106,10 @@ osyncedd run ~/Obsidian/main --once                                     # sync o
 - **Existing folders:** Identical files are adopted. Differing Markdown files
   are concatenated on the first sync. The cleanest way is to start with an empty
   folder.
+- **Ignore file:** `<folder>/.osyncedignore` uses `.gitignore` syntax (`build/`, `*.log`,
+  `!keep.log`, `/only-at-root.md`). Matching files are neither uploaded, downloaded nor
+  deleted on either side. The file is local to this device (it starts with a dot, so it is not
+  synced). Changes are picked up right away; files that are no longer ignored are then fetched.
 
 ### Building the Linux binary
 
@@ -171,7 +175,8 @@ updated with `scripts/update-plugin.sh [VERSION]` directly from the plugin relea
 ## Not synced
 
 Anything whose path contains a component with a leading `.`: `.obsidian/`,
-`.trash/`, `.git/`, `.DS_Store`.
+`.trash/`, `.git/`, `.DS_Store`. With the daemon, additionally everything matched by
+`.osyncedignore` (see above).
 
 ## CI/CD
 

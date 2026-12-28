@@ -4,6 +4,7 @@
 //! ("my version, based on rev N"), writes back what the server returns, and applies remote changes.
 
 use anyhow::{Context, Result, bail};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use osynced_proto::{ChangesResponse, DeleteResponse, PutResponse, is_ignored};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -33,7 +34,12 @@ pub struct Engine {
     token: String,
     http: reqwest::Client,
     db: Connection,
+    ignore: Gitignore,
 }
+
+/// Local ignore file in the synced folder (gitignore syntax). It starts with a dot, so it is
+/// never synced itself: every device has its own.
+pub const IGNORE_FILE: &str = ".osyncedignore";
 
 /// Result of pushing one path.
 #[derive(Debug, PartialEq)]
@@ -72,7 +78,7 @@ impl Engine {
                 db.execute("INSERT INTO meta (key, value) VALUES ('binding', ?1)", [&binding])?;
             }
         }
-        Ok(Engine {
+        let mut engine = Engine {
             stats: Stats::default(),
             root,
             server: server.trim_end_matches('/').to_string(),
@@ -83,7 +89,54 @@ impl Engine {
                 .timeout(std::time::Duration::from_secs(120))
                 .build()?,
             db,
-        })
+            ignore: Gitignore::empty(),
+        };
+        engine.reload_ignore()?;
+        Ok(engine)
+    }
+
+    /// (Re)read `.osyncedignore`. When its content changed since the last run, the next pull starts
+    /// from the beginning, so files that are no longer ignored get downloaded.
+    pub fn reload_ignore(&mut self) -> Result<()> {
+        let file = self.root.join(IGNORE_FILE);
+        let content = match std::fs::read(&file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).context(format!("reading {}", file.display())),
+        };
+        let mut b = GitignoreBuilder::new(&self.root);
+        for line in String::from_utf8_lossy(&content).lines() {
+            if let Err(e) = b.add_line(None, line) {
+                tracing::warn!("{IGNORE_FILE}: {e}");
+            }
+        }
+        self.ignore = b.build()?;
+        let hash = sha256_hex(&content);
+        let saved: Option<String> =
+            self.db.query_row("SELECT value FROM meta WHERE key = 'ignore_hash'", [], |r| r.get(0)).optional()?;
+        if saved.as_deref() != Some(&hash) {
+            if saved.is_some() || !content.is_empty() {
+                tracing::info!("{IGNORE_FILE} changed: {} pattern(s)", self.ignore.num_ignores());
+            }
+            if saved.is_some() {
+                self.set_last_seq(0)?;
+            }
+            self.db.execute(
+                "INSERT INTO meta (key, value) VALUES ('ignore_hash', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1",
+                [&hash],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether `abs` is the ignore file (a change to it needs a full rescan).
+    pub fn is_ignore_file(&self, abs: &Path) -> bool {
+        abs == self.root.join(IGNORE_FILE)
+    }
+
+    /// Not synced: dot paths (always) and whatever `.osyncedignore` matches.
+    pub fn excluded(&self, rel: &str, is_dir: bool) -> bool {
+        is_ignored(rel) || self.ignore.matched_path_or_any_parents(rel, is_dir).is_ignore()
     }
 
     pub fn root(&self) -> &Path {
@@ -137,7 +190,7 @@ impl Engine {
     pub fn rel(&self, abs: &Path) -> Option<String> {
         let rel = abs.strip_prefix(&self.root).ok()?;
         let s = rel.components().map(|c| c.as_os_str().to_str()).collect::<Option<Vec<_>>>()?.join("/");
-        (!s.is_empty() && !is_ignored(&s)).then_some(s)
+        (!s.is_empty() && !self.excluded(&s, false)).then_some(s)
     }
 
     fn abs(&self, rel: &str) -> Result<PathBuf> {
@@ -151,14 +204,13 @@ impl Engine {
     /// Every path worth checking: all local files plus all known files (to notice deletions).
     pub fn scan(&self) -> Result<Vec<String>> {
         let mut out = BTreeSet::new();
-        walk(&self.root, &mut |p| {
-            if let Some(r) = self.rel(p) {
-                out.insert(r);
-            }
-        })?;
+        self.walk(&self.root, &mut out)?;
         let mut st = self.db.prepare("SELECT path FROM files WHERE hash IS NOT NULL")?;
         for p in st.query_map([], |r| r.get::<_, String>(0))? {
-            out.insert(p?);
+            let p = p?;
+            if !self.excluded(&p, false) {
+                out.insert(p);
+            }
         }
         Ok(out.into_iter().collect())
     }
@@ -167,19 +219,47 @@ impl Engine {
     pub fn expand(&self, abs: &Path) -> Result<Vec<String>> {
         let Some(rel) = self.rel(abs) else { return Ok(vec![]) };
         let mut out = BTreeSet::from([rel.clone()]);
-        if abs.is_dir() {
-            walk(abs, &mut |p| {
-                if let Some(r) = self.rel(p) {
-                    out.insert(r);
-                }
-            })?;
+        if abs.is_dir() && !self.excluded(&rel, true) {
+            self.walk(abs, &mut out)?;
         }
         let mut st = self.db.prepare("SELECT path FROM files WHERE hash IS NOT NULL AND substr(path, 1, ?2) = ?1")?;
         let prefix = format!("{rel}/");
         for p in st.query_map(params![prefix, prefix.len()], |r| r.get::<_, String>(0))? {
-            out.insert(p?);
+            let p = p?;
+            if !self.excluded(&p, false) {
+                out.insert(p);
+            }
         }
         Ok(out.into_iter().collect())
+    }
+
+    /// All synced files below `dir`, skipping excluded folders without descending into them.
+    fn walk(&self, dir: &Path, out: &mut BTreeSet<String>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                if let Some(rel) = self.rel_any(&path)
+                    && !self.excluded(&rel, true)
+                {
+                    self.walk(&path, out)?;
+                }
+            } else if ty.is_file()
+                && let Some(r) = self.rel(&path)
+            {
+                out.insert(r);
+            }
+        }
+        Ok(())
+    }
+
+    fn rel_any(&self, abs: &Path) -> Option<String> {
+        let rel = abs.strip_prefix(&self.root).ok()?;
+        rel.components().map(|c| c.as_os_str().to_str()).collect::<Option<Vec<_>>>().map(|v| v.join("/"))
     }
 
     // ---- server ----------------------------------------------------------------------------
@@ -201,6 +281,7 @@ impl Engine {
 
     /// Full round: pull, push everything that differs, pull again.
     pub async fn sync_all(&mut self) -> Result<()> {
+        self.reload_ignore()?;
         let dirty = self.pull().await?;
         let mut paths: BTreeSet<String> = self.scan()?.into_iter().collect();
         paths.extend(dirty);
@@ -246,6 +327,9 @@ impl Engine {
 
     /// Upload one local path if it differs from what we last synced.
     pub async fn push(&mut self, rel: &str) -> Result<Pushed> {
+        if self.excluded(rel, false) {
+            return Ok(Pushed::Ok); // never upload or delete ignored files
+        }
         let abs = self.abs(rel)?;
         let st = self.state(rel)?;
         match read_file(&abs)? {
@@ -355,7 +439,7 @@ impl Engine {
     }
 
     async fn apply(&mut self, c: &osynced_proto::Change, dirty: &mut Vec<String>) -> Result<()> {
-        if is_ignored(&c.path) {
+        if self.excluded(&c.path, false) {
             return Ok(());
         }
         let abs = self.abs(&c.path)?;
@@ -437,23 +521,6 @@ fn remove_empty_parents(abs: &Path, root: &Path) {
         }
         dir = d.parent();
     }
-}
-
-fn walk(dir: &Path, f: &mut impl FnMut(&Path)) -> Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            walk(&entry.path(), f)?;
-        } else if ty.is_file() {
-            f(&entry.path());
-        }
-    }
-    Ok(())
 }
 
 // ---- pairing ---------------------------------------------------------------------------------
