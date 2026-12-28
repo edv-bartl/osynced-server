@@ -1,35 +1,35 @@
 # osynced-server
 
-Server und Daemon von osynced: einfacher Sync für Obsidian-Vaults und normale Markdown-Ordner. Der Server ist die
-einzige Wahrheit und merged zeilenweise. Konflikte landen als Callout in derselben
-Datei. Konzept und Regeln stehen in [SPEC.md](SPEC.md).
+Server and daemon of osynced: simple sync for Obsidian vaults and plain Markdown folders. The server is the
+single source of truth and merges line by line. Conflicts end up as a callout in the same
+file. Concept and rules are described in [SPEC.md](SPEC.md).
 
-| Teil | Was |
+| Part | What |
 |---|---|
-| `crates/osynced-server` | Server (Rust, SQLite + Blob-Ordner) |
-| `crates/osyncedd` | Daemon, synchronisiert einen normalen Ordner (für Rechner ohne Obsidian, z. B. für den KI-Client) |
-| `crates/osynced-proto` | gemeinsame API-Typen |
-| `crates/osynced-server/plugin-dist/` | gebaute Kopie des Obsidian-Plugins für die Start-ZIP |
+| `crates/osynced-server` | Server (Rust, SQLite + blob folder) |
+| `crates/osyncedd` | Daemon, syncs a plain folder (for machines without Obsidian, e.g. for the AI client) |
+| `crates/osynced-proto` | shared API types |
+| `crates/osynced-server/plugin-dist/` | built copy of the Obsidian plugin for the starter ZIP |
 
-Das Obsidian-Plugin liegt in einem eigenen Projekt: **osynced-plugin**.
+The Obsidian plugin lives in its own project: **osynced-plugin**.
 
-## Bauen
+## Building
 
 ```sh
 cargo build --release            # target/release/osynced-server, target/release/osyncedd
-cargo test                       # Merge-Regeln, Sicherheit, End-to-End mit zwei Clients
+cargo test                       # merge rules, security, end-to-end with two clients
 docker buildx build --platform linux/arm64 -f deploy/Dockerfile -t <image> .
 ```
 
-**Neue Plugin-Version in den Server übernehmen** (für den Start-Vault):
+**Pull a new plugin version into the server** (for the starter vault):
 
 ```sh
-scripts/update-plugin.sh            # neuestes Plugin-Release von GitHub (= Katalog-Version)
-scripts/update-plugin.sh 0.3.0      # bestimmte Version
-scripts/update-plugin.sh --local    # stattdessen ../osynced-plugin lokal bauen
+scripts/update-plugin.sh            # latest plugin release from GitHub (= catalog version)
+scripts/update-plugin.sh 0.3.0      # specific version
+scripts/update-plugin.sh --local    # build ../osynced-plugin locally instead
 ```
 
-Node wird nur zum Bauen des Plugins gebraucht, nicht für den Server.
+Node is only needed to build the plugin, not for the server.
 
 ## Server
 
@@ -37,159 +37,159 @@ Node wird nur zum Bauen des Plugins gebraucht, nicht für den Server.
 OSYNCED_ADMIN_PASSWORD=… osynced-server --data ./data serve --listen 127.0.0.1:8787
 ```
 
-- **Weboberfläche** unter `/`: Notizen ansehen (Markdown wird im Browser gerendert), Verlauf,
-  alte Versionen wiederherstellen, Geräte ansehen und sperren.
-- **Admin-Passwort:** kommt aus `OSYNCED_ADMIN_PASSWORD`. Ohne die Variable erzeugt der Server
-  beim ersten Start ein zufälliges Passwort und schreibt es **einmal** ins Log. Neu setzen
-  mit `osynced-server reset-admin-password`. Ändern geht auch in der Weboberfläche.
-- **Sicherheit der Weboberfläche:**
-  - Passwort als argon2id-Hash, Login auf 10 Fehlversuche pro 10 Minuten begrenzt.
-  - Cookie `__Host-osynced` (`HttpOnly`, `Secure`, `SameSite=Strict`), Session-Ende nach
-    8 h Inaktivität, spätestens nach 7 Tagen.
-  - Für jede Änderung: CSRF-Token, passender `Origin`-Header und JSON-Body.
-  - Strikte CSP, HSTS, kein Einbetten in Frames.
-- Der Server spricht nur HTTP. TLS kommt vom Reverse Proxy oder Tunnel, der WebSockets
-  durchlassen muss (`/v1/<vault>/ws`).
-- **Verlauf:** Alte Versionen bleiben 40 Tage (einstellbar in der Weboberfläche oder fest
-  über `OSYNCED_KEEP_DAYS`, das dann Vorrang hat). Die aktuelle Version jeder Datei bleibt immer.
-  Kommt ein Gerät mit einer Basis, die älter ist, gibt es keinen Merge: Der Server-Stand
-  gewinnt, die Version des Geräts landet als „veraltet, nicht übernommen“ im Verlauf. Neue
-  Dateien werden normal hochgeladen.
-- **Suche:** `off` (nur Dateinamen), `text` (Standard, Exakt-Suche über den Text) oder `index`
-  (zusätzlich Wörter-Suche mit FTS5-Index). Umschaltbar in der Weboberfläche, oder fest über
-  `OSYNCED_SEARCH`, das dann Vorrang hat.
-- `--no-auto-merge`: nie automatisch zusammenführen. Wenn beide Seiten geändert haben,
-  wird es immer ein Callout.
-- **Backup:** den Ordner `data/` sichern. `backup/osync.db` ist eine stündliche,
-  konsistente Kopie der Datenbank, `blobs/` enthält jede jemals synchronisierte Version.
+- **Web interface** at `/`: view notes (Markdown is rendered in the browser), history,
+  restore old versions, view and revoke devices.
+- **Admin password:** taken from `OSYNCED_ADMIN_PASSWORD`. Without the variable, the server
+  generates a random password on first start and writes it to the log **once**. Reset it
+  with `osynced-server reset-admin-password`. It can also be changed in the web interface.
+- **Web interface security:**
+  - Password stored as argon2id hash, login limited to 10 failed attempts per 10 minutes.
+  - Cookie `__Host-osynced` (`HttpOnly`, `Secure`, `SameSite=Strict`), session ends after
+    8 h of inactivity, at the latest after 7 days.
+  - Every change requires a CSRF token, a matching `Origin` header and a JSON body.
+  - Strict CSP, HSTS, no embedding in frames.
+- The server only speaks HTTP. TLS comes from the reverse proxy or tunnel, which must pass
+  WebSockets through (`/v1/<vault>/ws`).
+- **History:** Old versions are kept for 40 days (configurable in the web interface or fixed
+  via `OSYNCED_KEEP_DAYS`, which then takes precedence). The current version of every file is always kept.
+  If a device arrives with a base that is older than that, there is no merge: the server state
+  wins, and the device's version is stored in the history as "stale, not applied". New
+  files are uploaded normally.
+- **Search:** `off` (file names only), `text` (default, exact search over the text) or `index`
+  (additionally word search with an FTS5 index). Switchable in the web interface, or fixed via
+  `OSYNCED_SEARCH`, which then takes precedence.
+- `--no-auto-merge`: never merge automatically. If both sides have changed,
+  it always becomes a callout.
+- **Backup:** back up the `data/` folder. `backup/osync.db` is an hourly,
+  consistent copy of the database, `blobs/` contains every version ever synced.
 
-## Geräte koppeln (OAuth 2.0 Device Flow, RFC 8628)
+## Pairing devices (OAuth 2.0 Device Flow, RFC 8628)
 
-Kein Token zum Abtippen. Das Gerät zeigt einen Link an
-(`https://<server>/pair?user_code=ABCD-EFGH`). Du öffnest ihn, meldest dich an, prüfst den
-Code und klickst „Zulassen“. Das Gerät bekommt seinen Token dann selbst.
+No token to type in. The device shows a link
+(`https://<server>/pair?user_code=ABCD-EFGH`). You open it, sign in, check the
+code and click "Allow". The device then fetches its token by itself.
 
-- Endpunkte: `POST /oauth/device_authorization` und `POST /oauth/token`.
-- Anfragen verfallen nach 10 Minuten. Der Token wird genau einmal ausgeliefert.
-- Nur das Gerät kennt den `device_code`. Wer nur den Link hat, kann den Token nicht abholen.
+- Endpoints: `POST /oauth/device_authorization` and `POST /oauth/token`.
+- Requests expire after 10 minutes. The token is handed out exactly once.
+- Only the device knows the `device_code`. Someone who only has the link cannot fetch the token.
 
-## Daemon (Ordner ohne Obsidian)
+## Daemon (folders without Obsidian)
 
-`osyncedd` hält einen normalen Ordner synchron, z. B. für einen KI-Client oder einen
-Rechner ohne Obsidian.
+`osyncedd` keeps a plain folder in sync, e.g. for an AI client or a
+machine without Obsidian.
 
-**Schnell installieren** (Linux und macOS, x86_64 und arm64; lädt das passende Binary aus den
-GitHub-Releases, prüft die SHA-256-Summe, verbindet den Ordner und richtet unter Linux den
-systemd-Benutzerdienst ein):
+**Quick install** (Linux and macOS, x86_64 and arm64; downloads the matching binary from the
+GitHub releases, verifies the SHA-256 checksum, connects the folder and, on Linux, sets up the
+systemd user service):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/edv-bartl/osynced-server/main/scripts/install-osyncedd.sh \
   | sh -s -- --server https://osynced.example.com --dir ~/Notes --vault main
 ```
 
-Ohne `--server`/`--dir` wird nur das Binary nach `~/.local/bin/osyncedd` installiert.
+Without `--server`/`--dir`, only the binary is installed to `~/.local/bin/osyncedd`.
 
 ```sh
-osyncedd connect ~/Obsidian/main --server https://osynced.example.com   # einmalig: Link öffnen, zulassen
-osyncedd run ~/Obsidian/main                                            # synchron halten
-osyncedd run ~/Obsidian/main --once                                     # einmal abgleichen und beenden
+osyncedd connect ~/Obsidian/main --server https://osynced.example.com   # once: open link, allow
+osyncedd run ~/Obsidian/main                                            # keep in sync
+osyncedd run ~/Obsidian/main --once                                     # sync once and exit
 ```
 
-- `connect` legt den Ordner an, falls er fehlt, zeigt einen Link zur Freigabe in der
-  Weboberfläche und speichert Server, Vault (`--vault`, Standard `main`) und Token in
-  `<ordner>/.osynced/` (Token mit Rechten `0600`).
-- `run` braucht danach keine weiteren Angaben. Ist ein Ordner noch nicht gekoppelt, koppelt
-  `run` selbst und schreibt den Link ins Log bzw. Journal.
-- Lädt Änderungen 1 s nach dem letzten Schreiben hoch und empfängt Änderungen sofort per
-  WebSocket. Fällt der WebSocket aus, fragt er alle 30 s nach. Alle 10 Minuten prüft er den
-  ganzen Ordner.
-- **Bestehende Ordner:** Identische Dateien werden übernommen. Unterschiedliche Markdown-Dateien
-  werden beim ersten Abgleich aneinandergehängt. Am saubersten startet man mit einem leeren
-  Ordner.
+- `connect` creates the folder if it is missing, shows a link for approval in the
+  web interface and stores server, vault (`--vault`, default `main`) and token in
+  `<folder>/.osynced/` (token with permissions `0600`).
+- `run` needs no further arguments afterwards. If a folder is not paired yet, `run`
+  pairs it itself and writes the link to the log or journal.
+- Uploads changes 1 s after the last write and receives changes immediately via
+  WebSocket. If the WebSocket drops, it polls every 30 s. Every 10 minutes it checks the
+  whole folder.
+- **Existing folders:** Identical files are adopted. Differing Markdown files
+  are concatenated on the first sync. The cleanest way is to start with an empty
+  folder.
 
-### Linux-Binary bauen
+### Building the Linux binary
 
-Ohne Rust auf dem Zielrechner, per Cross-Compile in Docker (ohne Emulation):
+Without Rust on the target machine, via cross-compile in Docker (no emulation):
 
 ```sh
 docker buildx build -f deploy/Dockerfile.osyncedd-linux --build-arg TARGET=x86_64  --output dist .
 docker buildx build -f deploy/Dockerfile.osyncedd-linux --build-arg TARGET=aarch64 --output dist .
 ```
 
-### Als systemd-Benutzerdienst
+### As a systemd user service
 
-Läuft als normaler Benutzer, ohne root:
+Runs as a normal user, without root:
 
 ```sh
-# 1. Binary installieren
+# 1. Install the binary
 install -Dm755 osyncedd-x86_64-linux ~/.local/bin/osyncedd
 
-# 2. Ordner einmal verbinden (Link im Browser öffnen, Code vergleichen, „Zulassen“)
+# 2. Connect the folder once (open the link in the browser, compare the code, "Allow")
 ~/.local/bin/osyncedd connect ~/Obsidian/main --server https://osynced.example.com
 
-# 3. Dienst einrichten und starten
+# 3. Set up and start the service
 install -Dm644 deploy/osyncedd.service ~/.config/systemd/user/osyncedd.service
 systemctl --user daemon-reload
 systemctl --user enable --now osyncedd
 
-# 4. Auch ohne angemeldete Sitzung laufen lassen (einmalig, braucht sudo)
+# 4. Keep it running without a logged-in session (once, needs sudo)
 sudo loginctl enable-linger $USER
 ```
 
-Kontrolle:
+Check:
 
 ```sh
 systemctl --user status osyncedd
-journalctl --user -u osyncedd -f      # Log, inkl. Kopplungslink falls nötig
+journalctl --user -u osyncedd -f      # log, incl. pairing link if needed
 ```
 
-Ein anderer Ordner: in `~/.config/systemd/user/osyncedd.service` den Pfad bei `ExecStart`
-anpassen. Mehrere Ordner: die Datei kopieren (z. B. `osyncedd-gesundheit.service`).
+A different folder: adjust the path in `ExecStart` in `~/.config/systemd/user/osyncedd.service`.
+Several folders: copy the file (e.g. `osyncedd-health.service`).
 
 ## Plugin
 
-Das Obsidian-Plugin **osynced** ist im Community-Katalog von Obsidian
-([Plugin-Seite](https://obsidian.md/plugins?id=osynced), Quellcode:
-[edv-bartl/osynced-plugin](https://github.com/edv-bartl/osynced-plugin)). In Obsidian unter
-Einstellungen → Community-Plugins nach „osynced“ suchen, installieren, Server und Vault eintragen,
-„Verbinden“.
+The Obsidian plugin **osynced** is in Obsidian's community catalog
+([plugin page](https://obsidian.md/plugins?id=osynced), source code:
+[edv-bartl/osynced-plugin](https://github.com/edv-bartl/osynced-plugin)). In Obsidian, go to
+Settings → Community plugins, search for "osynced", install it, enter server and vault,
+then "Connect".
 
-Die Weboberfläche zeigt unter **Geräte** alle Wege mit den passenden Werten, inklusive eines
-**Start-Vaults** (leerer Vault mit dem Katalog-Plugin, Server und Vault vorausgefüllt).
-Dafür liegt im Server eine Kopie des veröffentlichten Plugins (`crates/osynced-server/plugin-dist/`),
-aktualisiert mit `scripts/update-plugin.sh [VERSION]` direkt aus dem Plugin-Release.
+The web interface shows all options with the matching values under **Devices**, including a
+**starter vault** (empty vault with the catalog plugin, server and vault prefilled).
+For this, the server contains a copy of the published plugin (`crates/osynced-server/plugin-dist/`),
+updated with `scripts/update-plugin.sh [VERSION]` directly from the plugin release.
 
-## Erster Einrichtungsweg
+## Initial setup
 
-- Gerät 1 bringt den bestehenden Vault mit und lädt alles hoch.
-- Jedes weitere Gerät startet am besten mit einem **leeren Ordner** oder einer
-  **identischen Kopie**. Identische Dateien werden einfach übernommen. Eine Datei,
-  die auf beiden Seiten existiert, aber unterschiedlich ist, wird nach der Regel
-  „beide fangen leer an“ aneinandergehängt.
-- Obsidian-Plugin und Daemon nicht gleichzeitig auf denselben Ordner loslassen.
+- Device 1 brings the existing vault and uploads everything.
+- Every further device is best started with an **empty folder** or an
+  **identical copy**. Identical files are simply adopted. A file that exists
+  on both sides but differs is concatenated according to the rule
+  "both start empty".
+- Do not run the Obsidian plugin and the daemon on the same folder at the same time.
 
-## Nicht synchronisiert
+## Not synced
 
-Alles, dessen Pfad eine Komponente mit führendem `.` enthält: `.obsidian/`,
+Anything whose path contains a component with a leading `.`: `.obsidian/`,
 `.trash/`, `.git/`, `.DS_Store`.
 
 ## CI/CD
 
-- `.github/workflows/ci.yml`: bei jedem Push `cargo fmt --check`, `clippy -D warnings` und alle
-  Tests. Auf `main` und bei Tags `v*` zusätzlich das Server-Image für amd64 und arm64 (jeweils
-  nativ gebaut) nach `ghcr.io/<owner>/osynced-server` (Tags: `sha-xxxxxxx`, `latest`, Version).
-- `.github/workflows/release.yml`: bei Tags `v*` die Binaries `osyncedd` und `osynced-server`
-  für Linux (x86_64, aarch64; glibc ≥ 2.35) und macOS (aarch64, x86_64) als GitHub-Release
-  mit `SHA256SUMS` und dem Installationsskript.
+- `.github/workflows/ci.yml`: on every push `cargo fmt --check`, `clippy -D warnings` and all
+  tests. On `main` and on tags `v*` additionally the server image for amd64 and arm64 (each
+  built natively) to `ghcr.io/<owner>/osynced-server` (tags: `sha-xxxxxxx`, `latest`, version).
+- `.github/workflows/release.yml`: on tags `v*` the binaries `osyncedd` and `osynced-server`
+  for Linux (x86_64, aarch64; glibc ≥ 2.35) and macOS (aarch64, x86_64) as a GitHub release
+  with `SHA256SUMS` and the install script.
 
 Release: `git tag v0.3.0 && git push origin v0.3.0`.
 
-## Lizenz
+## License
 
-Wahlweise unter einer dieser beiden Lizenzen:
+Licensed under either of:
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT License ([LICENSE-MIT](LICENSE-MIT))
 
-Beiträge werden, sofern nicht ausdrücklich anders angegeben, unter denselben beiden Lizenzen
-angenommen (wie bei Rust üblich).
+at your option. Unless explicitly stated otherwise, contributions are accepted under the same
+two licenses (as is customary for Rust).

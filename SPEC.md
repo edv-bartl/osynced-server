@@ -1,98 +1,98 @@
-# osynced: Spezifikation
+# osynced: Specification
 
-Einfacher Sync für Obsidian-Vaults und normale Markdown-Ordner. Bewusst mit festen Regeln.
+Simple sync for Obsidian vaults and plain Markdown folders. Deliberately built on fixed rules.
 
-## Grundsätze
+## Principles
 
-1. **Der Server ist die einzige Wahrheit.** Jede Datei hat eine lineare Revisionsnummer
-   (1, 2, 3, …). Jede Änderung bekommt eine globale Sequenznummer `seq`.
-2. **Der Server merged, die Clients sind dünn.** Ein Client lädt „meine Version,
-   basierend auf Revision N“ hoch. Der Server antwortet mit dem Ergebnis. Es gibt
-   keine Retry-Schleife und keinen Merge-Dialog.
-3. **Nichts geht verloren.** Jede Version bleibt als Blob auf dem Server.
-4. **Keine Konfliktdateien.** Konflikte landen als Callout in derselben Datei.
-5. **Kein Obsidian-Wissen.** Für den Server ist Markdown einfach Text in Zeilen.
+1. **The server is the single source of truth.** Every file has a linear revision number
+   (1, 2, 3, …). Every change gets a global sequence number `seq`.
+2. **The server merges, the clients are thin.** A client uploads "my version,
+   based on revision N". The server responds with the result. There is
+   no retry loop and no merge dialog.
+3. **Nothing gets lost.** Every version is kept as a blob on the server.
+4. **No conflict files.** Conflicts end up as a callout in the same file.
+5. **No Obsidian knowledge.** To the server, Markdown is just text in lines.
 
-## Merge-Regeln (nur `.md` und `.txt`, gültiges UTF-8)
+## Merge rules (only `.md` and `.txt`, valid UTF-8)
 
-Gegeben sind `base` (die Revision, auf der der Client aufgesetzt hat), `cur`
-(der aktuelle Stand auf dem Server) und `mine` (der Upload).
+Given are `base` (the revision the client based its change on), `cur`
+(the current state on the server) and `mine` (the upload).
 
-| Situation | Ergebnis |
+| Situation | Result |
 |---|---|
-| `base_rev` == aktuelle Revision | Fast-Forward, `mine` wird übernommen |
-| `mine` == `cur` | nichts zu tun |
-| `base` leer oder nicht vorhanden (beide fangen leer an) | **Aneinanderhängen:** `cur` + Leerzeile + `mine` |
-| Beide Seiten ändern verschiedene Zeilen | automatischer Zeilen-Merge (diff3) |
-| Beide Seiten ändern dieselben oder direkt angrenzende Zeilen | Konflikt-Callout mit beiden Blöcken |
-| Server mit `--no-auto-merge` gestartet | jeder Merge mit Änderungen auf beiden Seiten wird ein Callout |
+| `base_rev` == current revision | fast-forward, `mine` is applied |
+| `mine` == `cur` | nothing to do |
+| `base` empty or missing (both start empty) | **Concatenate:** `cur` + blank line + `mine` |
+| Both sides change different lines | automatic line merge (diff3) |
+| Both sides change the same or directly adjacent lines | conflict callout with both blocks |
+| Server started with `--no-auto-merge` | every merge with changes on both sides becomes a callout |
 
-Es wird nie unterhalb der Zeilenebene gemerged.
+Merging never happens below line level.
 
-Konflikt-Format:
+Conflict format:
 
 ```
 > [!conflict] laptop · 2026-12-21 14:02
-Zeilen vom Server
+lines from the server
 > [!conflict] ai-box · 2026-12-21 14:03
-Zeilen vom Upload
+lines from the upload
 > [!conflict] end
 ```
 
-Liegt der Konflikt in einem bereits offenen Callout, kommt der neue Block als
-weiterer Block in diesen Callout. Callouts werden nie verschachtelt.
+If the conflict lies inside an already open callout, the new block is added as
+another block to that callout. Callouts are never nested.
 
-**Abgelaufene Basis:** Versionen werden nur eine begrenzte Zeit aufgehoben (Standard 40
-Tage, `OSYNCED_KEEP_DAYS` oder Weboberfläche). Gibt es die Basis eines Uploads nicht mehr,
-wird nicht gemerged: Der Server-Stand bleibt aktuell, der Upload wird nur als Revision
-„veraltet, nicht übernommen“ abgelegt, und der Client übernimmt den Server-Stand
-(`stale: true` in der Antwort). Dateien, die es am Server nicht gibt, werden immer
-angenommen.
+**Expired base:** Versions are only kept for a limited time (default 40
+days, `OSYNCED_KEEP_DAYS` or web interface). If the base of an upload no longer exists,
+no merge happens: the server state stays current, the upload is only stored as a revision
+"stale, not applied", and the client adopts the server state
+(`stale: true` in the response). Files that do not exist on the server are always
+accepted.
 
-**Andere Dateien (Anhänge):** Die neueste Version gewinnt, die ältere bleibt im
-Verlauf auf dem Server.
+**Other files (attachments):** The newest version wins, the older one stays in the
+history on the server.
 
-**Löschen gegen Bearbeiten:** Die Bearbeitung gewinnt. Ein Delete auf einer
-veralteten Revision wird abgelehnt, und der Client stellt die Datei wieder her.
+**Delete vs. edit:** The edit wins. A delete based on a
+stale revision is rejected, and the client restores the file.
 
-## Keine Endlosschleifen
+## No infinite loops
 
-- **Echo-Unterdrückung:** Ein Client lädt nur hoch, wenn sich der Hash der lokalen
-  Datei vom zuletzt synchronisierten Hash unterscheidet.
-- Gemerged wird nur bei einem Upload auf einer veralteten Basis, und das genau
-  einmal. Die Antwort ist der neueste Stand, und der Client übernimmt ihn als Basis.
-- Der Server verarbeitet alle Schreibzugriffe strikt nacheinander (ein
-  Schreib-Lock).
-- **Notbremse:** mehr als 60 Schreibzugriffe pro Minute auf dieselbe Datei vom
-  selben Gerät führen zu HTTP 429. Der Client pausiert dann diese Datei.
+- **Echo suppression:** A client only uploads if the hash of the local
+  file differs from the last synced hash.
+- Merging only happens for an upload on a stale base, and exactly
+  once. The response is the latest state, and the client adopts it as its base.
+- The server processes all writes strictly one after another (a single
+  write lock).
+- **Emergency brake:** more than 60 writes per minute to the same file from the
+  same device result in HTTP 429. The client then pauses that file.
 
 ## API
 
-Alle Aufrufe brauchen `Authorization: Bearer <token>`. Beim WebSocket aus dem Browser
-(Plugin) kommt der Token als Subprotokoll (`Sec-WebSocket-Protocol: osynced, <token>`),
-nie in der URL.
+All calls require `Authorization: Bearer <token>`. For the WebSocket from the browser
+(plugin), the token is sent as a subprotocol (`Sec-WebSocket-Protocol: osynced, <token>`),
+never in the URL.
 
-| Aufruf | Zweck |
+| Call | Purpose |
 |---|---|
-| `GET  /v1/{vault}/changes?since=SEQ` | Dateien, deren letzte Änderung `seq > SEQ` hat |
-| `GET  /v1/blob/{sha256}` | Inhalt einer Version |
-| `PUT  /v1/{vault}/file?path=P&base_rev=N` | Body = Rohbytes; Antwort `{rev, seq, hash, merged, conflicts}` |
-| `DELETE /v1/{vault}/file?path=P&base_rev=N` | Antwort `{deleted, rev, hash}` |
-| `GET  /v1/{vault}/history?path=P` | alle Revisionen einer Datei |
-| `GET  /v1/{vault}/ws` | WebSocket, sendet `{"seq":N}` bei jeder Änderung |
+| `GET  /v1/{vault}/changes?since=SEQ` | files whose last change has `seq > SEQ` |
+| `GET  /v1/blob/{sha256}` | content of a version |
+| `PUT  /v1/{vault}/file?path=P&base_rev=N` | body = raw bytes; response `{rev, seq, hash, merged, conflicts}` |
+| `DELETE /v1/{vault}/file?path=P&base_rev=N` | response `{deleted, rev, hash}` |
+| `GET  /v1/{vault}/history?path=P` | all revisions of a file |
+| `GET  /v1/{vault}/ws` | WebSocket, sends `{"seq":N}` on every change |
 
-`base_rev=0` bedeutet: „Ich kenne diese Datei noch nicht.“
+`base_rev=0` means: "I don't know this file yet."
 
-## Speicher
+## Storage
 
-- **Server:** SQLite-Datei `osync.db` mit den Tabellen `devices`, `files` und
-  `revisions`. Dazu der Ordner `blobs/xx/<sha256>` mit Inhalten, adressiert über
-  ihren Hash.
-- **Daemon:** `<ordner>/.osynced/state.db` mit `path → (rev, hash)` und `last_seq`.
-- **Plugin:** derselbe Zustand in den Plugin-Daten.
+- **Server:** SQLite file `osync.db` with the tables `devices`, `files` and
+  `revisions`. Plus the folder `blobs/xx/<sha256>` with contents, addressed by
+  their hash.
+- **Daemon:** `<folder>/.osynced/state.db` with `path → (rev, hash)` and `last_seq`.
+- **Plugin:** the same state in the plugin data.
 
-## Was synchronisiert wird
+## What gets synced
 
-Alle Dateien außer Pfaden mit einer Komponente, die mit `.` beginnt (also nicht
-`.obsidian`, `.trash`, `.git`, `.osynced` und `.DS_Store`). Leere Ordner werden nicht
-synchronisiert.
+All files except paths with a component starting with `.` (i.e. not
+`.obsidian`, `.trash`, `.git`, `.osynced` and `.DS_Store`). Empty folders are not
+synced.
